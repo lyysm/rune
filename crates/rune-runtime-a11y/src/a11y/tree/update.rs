@@ -361,10 +361,6 @@ fn prepare_full_or_incremental(
     );
     host.note_a11y_walk_gen(host.view().nodes_gen());
     let found = cache.as_view();
-    debug_assert!(
-        found.sticky_nodes.is_sorted_by_key(|&(si, _)| si),
-        "walk_cached sticky_nodes must stay sorted by element index"
-    );
     let hold = full && host.view().announcement().recent();
     host.a11y_mut()?.sync_modal_live(found, full, &mut build_scratch.modal_keep);
     let defer_bounds = !full && !held && bounds_mode == BoundsMode::DeferInMotion;

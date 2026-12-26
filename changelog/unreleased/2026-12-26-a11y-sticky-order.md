@@ -1,0 +1,1 @@
+- Fix accessibility updates for sticky nodes whose element indices differ from tree traversal order.

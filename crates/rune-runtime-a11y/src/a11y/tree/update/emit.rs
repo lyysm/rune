@@ -148,15 +148,11 @@ fn insert_deferred_run_prints(sent_prints: &mut FxHashMap<AkId, u64>, b: &walk::
     }
 }
 
-/// Returns whether element index `i` is in `sticky`. Callers in `update` always pass
-/// `cache::walk_cached` output, which is strictly ascending by element index (unlike `walk::walk`).
+/// Sticky nodes follow tree traversal order so cached subtree ranges stay contiguous;
+/// their element indices are not necessarily sorted.
 #[inline]
 pub(super) fn is_sticky_elem(sticky: &[(usize, [f64; 2])], i: usize) -> bool {
-    if sticky.len() <= 8 {
-        sticky.iter().any(|&(si, _)| si == i)
-    } else {
-        sticky.binary_search_by_key(&i, |&(si, _)| si).is_ok()
-    }
+    sticky.iter().any(|&(si, _)| si == i)
 }
 
 #[allow(clippy::too_many_arguments)]

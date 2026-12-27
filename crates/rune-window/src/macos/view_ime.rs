@@ -649,6 +649,12 @@ impl RuneView {
 
         let has_marked = self.ime_has_marked_text();
         let action = self.with_ime(|ime| ime.insert_text(has_marked, &text_str));
+        // 诊断收据（anomalyco/rune#12935）：字符面板等独立 insertText 的路由与
+        // 状态机判定。低频（每次插入一行），不影响行为。
+        eprintln!(
+            "IME-INSERT marked={has_marked} action={action:?} chars={}",
+            text_str.chars().count()
+        );
 
         if matches!(action, InsertTextAction::CommitMarked | InsertTextAction::CommitDirect) {
             self.record_ime_replacement(replacement_range);

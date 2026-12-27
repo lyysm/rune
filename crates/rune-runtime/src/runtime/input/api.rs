@@ -170,6 +170,20 @@ impl<S: 'static> Runtime<S> {
         core pub fn trackpad_momentum(&self) -> bool;
         /// Turns synthesized trackpad rubber-band and release momentum on or off for this runtime.
         core_mut pub fn set_trackpad_momentum(&mut self, on: bool);
+        /// Default [`ScrollPhysics`](crate::ScrollPhysics) configured for this runtime, if any.
+        core pub fn scroll_physics(&self) -> Option<crate::SharedScrollPhysics>;
+        /// Sets or clears the default [`ScrollPhysics`](crate::ScrollPhysics) for this runtime.
+        core_mut pub fn set_scroll_physics(&mut self, physics: Option<crate::SharedScrollPhysics>);
+        /// Whether opt-in web trackpad phase inference and elastic edge bounce are active.
+        core pub fn web_trackpad_bounce(&self) -> bool;
+        /// Enables or disables web trackpad phase inference and elastic edge bounce on this
+        /// runtime, installing [`SharedScrollPhysics::web_trackpad`](crate::SharedScrollPhysics::web_trackpad)
+        /// when no app-wide [`ScrollPhysics`](crate::ScrollPhysics) is configured.
+        core_mut pub fn set_web_trackpad_bounce(&mut self, on: bool);
+        /// Default [`KeyScroll`](crate::KeyScroll) configured for this runtime.
+        core pub fn key_scroll(&self) -> crate::KeyScroll;
+        /// Sets the default [`KeyScroll`](crate::KeyScroll) for this runtime.
+        core_mut pub fn set_key_scroll(&mut self, spec: crate::KeyScroll);
         /// Easing curve used for whole mouse-wheel notches when wheel glide is enabled
         /// (default [`WheelCurve::Chromium`], configured by
         /// [`App::wheel_curve`](crate::App::wheel_curve) or
@@ -198,6 +212,10 @@ impl<S: 'static> Runtime<S> {
         // ── Gestures, touch & scroll ───────────────────────────────────────────────────────────────
 
         core_mut pub fn wheel_event(&mut self, ev: WheelEvent);
+        /// Feeds a wheel event (including explicit [`GesturePhase`](crate::GesturePhase) and
+        /// [`WheelEvent::momentum`]) through the web wheel claim and scroll pipeline, returning
+        /// `(redraw, claimed)`.
+        core_mut pub fn web_wheel_event(&mut self, ev: WheelEvent) -> (bool, bool);
         core_mut pub fn magnify_event(&mut self, ev: MagnifyEvent);
         core_mut pub fn rotate_event(&mut self, ev: RotateEvent);
         core_mut pub fn smart_magnify(&mut self, x: f32, y: f32);
@@ -361,6 +379,7 @@ impl<S: 'static> Runtime<S> {
         core pub fn focused_preedit(&self) -> Option<(&str, Option<(usize, usize)>)>;
         core pub fn has_secure_focus(&self) -> bool;
         core pub fn has_focus(&self) -> bool;
+        core #[doc(hidden)] pub fn focus_claims_menu_keys(&self) -> bool;
         core_mut pub fn set_modifier_keys(&mut self, enabled: bool);
         core pub fn modifier_keys(&self) -> bool;
         core_mut #[doc(hidden)] pub fn seed_held_modifiers(&mut self, keys: &[(crate::PhysicalKeyCode, Option<crate::Modifier>)]);
@@ -442,6 +461,28 @@ impl<S: 'static> Runtime<S> {
             consumed_mods: Default::default(),
         };
         self.physical_key_input(input, event, base);
+    }
+
+    /// Queue a dead-key press together with the IME preedit it starts, matching how macOS offers
+    /// an Option dead key (such as Option+E or Option+N on a US layout) to key handlers before
+    /// applying its composition.
+    ///
+    /// When a composition is already open, `preedit` is applied directly and `event` is not
+    /// offered to key handlers. Otherwise `event` routes through the normal key handlers with
+    /// [`Tx::physical_key`](crate::Tx::physical_key) and [`Tx::key_base`](crate::Tx::key_base)
+    /// set: if a handler claims it, `preedit` is dropped and the runtime requests an IME reset so
+    /// the host discards its marked text; if none claims it, `preedit` is applied like
+    /// [`Self::ime`].
+    #[inline]
+    pub fn dead_key(
+        &mut self,
+        event: KeyEvent,
+        physical: crate::PhysicalKeyCode,
+        base: Option<char>,
+        preedit: Ime,
+    ) {
+        crate::runtime::hooks::register_edit();
+        self.core_mut().dead_key(event, Some(physical), base, preedit);
     }
     forward_runtime! {
         core_mut pub fn physical_input(&mut self, event: PhysicalInput);

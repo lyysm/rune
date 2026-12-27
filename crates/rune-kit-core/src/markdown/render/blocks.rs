@@ -2,6 +2,7 @@
 //! leaf block dispatch.
 
 mod copy;
+mod details;
 mod estimate;
 mod list_chunks;
 mod stack;
@@ -47,7 +48,7 @@ impl Renderer<'_> {
         dirs: &bidi::Dirs,
         copy_src: Option<Rc<CopySourceOwner>>,
     ) -> El {
-        if top_level && self.windowed && blocks.len() > WINDOW_BLOCKS_MIN {
+        if top_level && ((self.windowed && blocks.len() > WINDOW_BLOCKS_MIN) || self.on_visible_blocks.is_some()) {
             return self.windowed_top_level_blocks(blocks, pre, chunks, maps, starts, keys, copy_src);
         }
         if top_level
@@ -101,7 +102,7 @@ impl Renderer<'_> {
     pub(super) fn append_unattached_trailing(&self, done: El, done_blocks: &[Block]) -> El {
         let Some((_, trailing_child)) = self.trailing_last_line.borrow_mut().take() else { return done };
         let mt = if done_blocks.is_empty() { 0.0 } else { 4.0 };
-        let cap = done_blocks.last().is_some_and(|b| is_prose_block(b) || (self.s.prose_center && !matches!(b, Block::Table(_))));
+        let cap = done_blocks.last().is_some_and(|b| caps_top_level_block(b, self.s));
         done.child(cap_prose_width(row().w_full().justify_end().child(trailing_child), self.s, cap, done_blocks.last().is_some_and(is_prose_block)).mt(mt))
     }
 
@@ -183,17 +184,33 @@ impl Renderer<'_> {
         r
     }
 
-    fn list_marker(&self, start: Option<u64>, k: usize, indent: f32, space: &mut Option<f32>) -> El {
+    fn list_marker(&self, number: Option<u64>, indent: f32, space: &mut Option<f32>) -> El {
         let s = &self.s;
         let body = s.list_body();
-        if start.is_none() && s.list_outside {
-            el().w(indent).h(body.line_px()).child(el().outside_list_disc(body).fill(s.muted))
+        let color = if number.is_some() { s.list_number_color } else { s.list_bullet_color }.unwrap_or(s.muted);
+        let depth = (self.flow.get().lists as usize).saturating_sub(1).min(2);
+        let shape = s.list_marker_shapes[depth];
+        if number.is_none() && s.list_outside {
+            let glyph = el().outside_list_disc(body);
+            let glyph = match shape {
+                ListMarker::Disc => glyph.fill(color),
+                ListMarker::Circle => glyph.border(1.0, color),
+                ListMarker::Square => glyph.radius(0.0).fill(color),
+            };
+            el().w(indent).h(body.line_px()).child(glyph)
         } else {
-            let words = start.map_or_else(|| "•".into(), |num| format!("{}.", num.saturating_add(k as u64)));
+            let words = number.map_or_else(
+                || match shape {
+                    ListMarker::Disc => "•",
+                    ListMarker::Circle => "◦",
+                    ListMarker::Square => "▪",
+                }.into(),
+                |num| format!("{num}."),
+            );
             // CSS Lists Level 3 / Blink UA stylesheet sets `::marker { font-variant-numeric: tabular-nums; }`
             // so `1.` aligns with `2.` and `3.`.
-            let font = if start.is_some() { TextStyle { features: table::with_tnum(body.features), ..body } } else { body };
-            let marker = text(words).font(font).color(s.muted).exact_lines().w(indent);
+            let font = if number.is_some() { TextStyle { features: table::with_tnum(body.features), ..body } } else { body };
+            let marker = text(words).font(font).color(color).exact_lines().w(indent);
             if s.list_outside {
                 let sp = *space.get_or_insert_with(|| s.list_marker_space());
                 marker.align(Align::End).pr(sp)
@@ -212,7 +229,7 @@ impl Renderer<'_> {
         // measure where a block is capped by it (top-level under `prose_center`, or inside a
         // top-level quote or list, which `prose_width` always caps).
         let cap_w = if top_level && !is_prose_block(b) { s.prose_width } else { s.prose_cap() };
-        let cap_w = cap_w.filter(|_| s.prose_center || !top_level);
+        let cap_w = cap_w.filter(|_| !top_level || caps_top_level_block(b, s));
         let eff_w = match (s.text_width, cap_w) {
             (Some(w), Some(pw)) => Some(w.min(pw)),
             (w, pw) => w.or(pw),
@@ -411,7 +428,14 @@ impl Renderer<'_> {
                 };
                 bidi::directed(self.table(t, pre, head_maps, row_maps, top_level), pre.map_or_else(|| bidi::table_dir(t), |pb| pb.dir))
             }
-            Block::Image { src, alt, title } => self.image(src, alt, title),
+            Block::Image { src, alt, title } => {
+                let img = self.image(src, alt, title);
+                if top_level && s.prose_center && s.prose_center_wide_blocks && s.prose_width.is_some() {
+                    img.self_center()
+                } else {
+                    img
+                }
+            }
             Block::Rule if s.rule.a <= 0.0 => el().w_full().h(0.0),
             Block::Rule => el().role("separator").w_full().h(0.5).fill(s.rule),
             Block::List { .. } | Block::Quote(_) => unreachable!(),
@@ -433,6 +457,11 @@ fn list_container(start: Option<u64>) -> El {
 
 pub(super) fn is_prose_block(b: &Block) -> bool {
     matches!(b, Block::Para(_) | Block::Heading(..) | Block::List { .. } | Block::Quote(_))
+}
+
+/// Whether a top-level block `b` is capped at `s.prose_width`.
+pub(super) fn caps_top_level_block(b: &Block, s: &MarkdownStyle) -> bool {
+    is_prose_block(b) || (s.prose_center && !s.prose_center_wide_blocks && !matches!(b, Block::Table(_)))
 }
 
 impl MarkdownStyle {

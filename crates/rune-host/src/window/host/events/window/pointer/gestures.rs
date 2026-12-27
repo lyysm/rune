@@ -8,6 +8,8 @@ impl Host {
         delta: winit::event::MouseScrollDelta,
         phase: winit::event::TouchPhase,
         source: winit::event::MouseScrollSource,
+        inverted: Option<bool>,
+        momentum: Option<bool>,
     ) {
         let Some(l) = self.win.as_mut() else { return };
         #[cfg(target_os = "macos")]
@@ -25,15 +27,25 @@ impl Host {
         let app = &mut *self.app;
         let scale = l.window.scale_factor() as f32;
         let (phase, cancelled) = gesture_step(phase);
+        // Focus loss clears the tracked pointer; sample it once on an active wheel event (matching
+        // the button-press path) so scrolling works after switching back with the keyboard.
+        if phase != crate::GesturePhase::Ended
+            && app.rt().pointer().is_none()
+            && !(app.has_pointer_map() && app.rt().pointer_left())
+            && let Some((wx, wy)) = crate::input::drop_pointer::DropPointer::sample_window_once(&l.window)
+            && let Some((x, y)) = app.map_window_point(wx, wy)
+        {
+            app.pointer_move(x, y);
+        }
         if app.has_pointer_map() && app.rt().pointer_left() {
             match phase {
-                crate::GesturePhase::Began => app.rt_mut().wheel_began(),
+                crate::GesturePhase::Began => app.rt_mut().wheel_began_with_momentum(momentum),
                 crate::GesturePhase::Ended if cancelled => app.rt_mut().wheel_cancelled(),
                 crate::GesturePhase::Ended => app.rt_mut().wheel_ended(),
                 crate::GesturePhase::Moved => return,
             }
         } else {
-            host_events::wheel_step_with_source(app.rt_mut(), delta, source, phase, cancelled, scale, self.mods);
+            host_events::wheel_step_with_meta(app.rt_mut(), delta, source, phase, cancelled, scale, self.mods, inverted, momentum);
         }
         #[cfg(target_os = "windows")]
         if l.native.tooltip.is_initialized() && !app.rt().has_visible_help() {
@@ -101,7 +113,7 @@ impl Host {
                 GestureStep::Wheel { dx_px, dy_px, phase, momentum, cancelled } => {
                     if app.has_pointer_map() && app.rt().pointer_left() {
                         match phase {
-                            crate::GesturePhase::Began => { app.rt_mut().wheel_began(); dispatched = true; }
+                            crate::GesturePhase::Began => { app.rt_mut().wheel_began_with_momentum(Some(momentum)); dispatched = true; }
                             crate::GesturePhase::Ended if cancelled => { app.rt_mut().wheel_cancelled(); dispatched = true; }
                             crate::GesturePhase::Ended => { app.rt_mut().wheel_ended(); dispatched = true; }
                             crate::GesturePhase::Moved => {}

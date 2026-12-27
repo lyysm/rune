@@ -277,7 +277,7 @@ impl ApplicationHandler<WakeEvent> for Windows {
             let slot = match &event {
                 WakeEvent::DisplayTick(_) => return,
                 WakeEvent::App(i) | WakeEvent::Live(i) | WakeEvent::Window(i, _) | WakeEvent::Focus(i) | WakeEvent::Flash(i, _)
-                    | WakeEvent::Position(i, _) | WakeEvent::LogicalPosition(i, _) | WakeEvent::OuterFrame(i, _, _) | WakeEvent::Zoom(i) | WakeEvent::Level(i, _) | WakeEvent::ExcludeFromCapture(i, _) | WakeEvent::ClickThrough(i, _) | WakeEvent::CollectionBehavior(i, _) | WakeEvent::ColorScheme(i, _) | WakeEvent::WindowBackdrop(i, _) | WakeEvent::WindowTransparent(i, _) | WakeEvent::ResizeAnchor(i, _) | WakeEvent::SizeLimits(i, _) | WakeEvent::AspectRatio(i, _) | WakeEvent::KeepAwake(i, _) | WakeEvent::InhibitShortcuts(i, _) | WakeEvent::SystemChrome(i, _) | WakeEvent::Place(i, _) | WakeEvent::Frame(i, _) | WakeEvent::Opacity(i, _) | WakeEvent::BindOpacity(i, _)
+                    | WakeEvent::Position(i, _) | WakeEvent::LogicalPosition(i, _) | WakeEvent::OuterFrame(i, _, _) | WakeEvent::Zoom(i) | WakeEvent::Level(i, _) | WakeEvent::ExcludeFromCapture(i, _) | WakeEvent::ClickThrough(i, _) | WakeEvent::CollectionBehavior(i, _) | WakeEvent::ColorScheme(i, _) | WakeEvent::WindowBackdrop(i, _) | WakeEvent::WindowTransparent(i, _) | WakeEvent::ResizeAnchor(i, _) | WakeEvent::SizeLimits(i, _) | WakeEvent::AspectRatio(i, _) | WakeEvent::KeepAwake(i, _) | WakeEvent::InhibitShortcuts(i, _) | WakeEvent::SystemChrome(i, _) | WakeEvent::Place(i, _) | WakeEvent::FullScreen(i, _) | WakeEvent::Frame(i, _) | WakeEvent::Opacity(i, _) | WakeEvent::BindOpacity(i, _)
                     | WakeEvent::A11y(i) | WakeEvent::FrameSlot(i, _) | WakeEvent::GpuReady(i) | WakeEvent::ResizeSync(i) | WakeEvent::Paste(i) | WakeEvent::EdrChanged(i) => *i,
                 WakeEvent::Reopen => {
                     this.reopen(event_loop);
@@ -297,6 +297,13 @@ impl ApplicationHandler<WakeEvent> for Windows {
                 WakeEvent::AppColorScheme => {
                     for host in this.hosts.iter_mut().flatten() {
                         host.apply_app_color_scheme();
+                    }
+                    return;
+                }
+                #[cfg(any(target_os = "windows", all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
+                WakeEvent::AppIconChanged => {
+                    for host in this.hosts.iter_mut().flatten() {
+                        host.apply_app_icon();
                     }
                     return;
                 }
@@ -352,6 +359,12 @@ impl ApplicationHandler<WakeEvent> for Windows {
                 }
                 WakeEvent::NetworkStatus(status, watch_gen) => {
                     this.network_status(event_loop, *status, *watch_gen);
+                    this.cleanup(event_loop);
+                    return;
+                }
+                WakeEvent::InputSourceChanged => {
+                    this.input_source_watch.refresh();
+                    this.deliver_input_source(event_loop);
                     this.cleanup(event_loop);
                     return;
                 }

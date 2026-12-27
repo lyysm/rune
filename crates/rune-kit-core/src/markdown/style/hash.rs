@@ -231,6 +231,7 @@ fn hash_style_pair(s: &MarkdownStyle) -> (u64, u64) {
         code_block_fill,
         code_block_border,
         quote_rule,
+        alert_colors,
         quote,
         rule,
         body,
@@ -247,11 +248,14 @@ fn hash_style_pair(s: &MarkdownStyle) -> (u64, u64) {
         shell,
         link_hover,
         list_outside,
+        list_marker_shapes,
         list_nested,
+        list_nested_margin,
         table_align,
         inline_code_scale,
         inline_code_weight,
         inline_code_pad,
+        inline_code_keep_hyphens,
         shortcut_keycaps,
         shortcut_border,
         code_block_pad,
@@ -260,6 +264,9 @@ fn hash_style_pair(s: &MarkdownStyle) -> (u64, u64) {
         list_gap,
         strong_weight,
         strong_color,
+        emphasis_color,
+        list_bullet_color,
+        list_number_color,
         table_outline,
         table_rule,
         table_col_rule,
@@ -291,6 +298,7 @@ fn hash_style_pair(s: &MarkdownStyle) -> (u64, u64) {
         text_width: _,
         prose_width,
         prose_center,
+        prose_center_wide_blocks,
         prose_text_width,
         table_hang_text,
         wide_fade,
@@ -359,7 +367,7 @@ fn hash_style_pair(s: &MarkdownStyle) -> (u64, u64) {
     for c in [
         text, muted, accent, link_underline, code_bg, code_block_fill, code_block_border, quote_rule, rule,
         table_rule, table_head_fill, table_head_text, diff_add, diff_remove, diff_add_text, diff_remove_text,
-        &diff_hues[0], &diff_hues[1], diff_hunk, selection, highlight_bg, highlight_current_bg, fill_on, border_on,
+        &diff_hues[0], &diff_hues[1], &alert_colors[0], &alert_colors[1], &alert_colors[2], &alert_colors[3], &alert_colors[4], diff_hunk, selection, highlight_bg, highlight_current_bg, fill_on, border_on,
         border_off, fill_off, task_hover, focus_ring, mark, diag_text, diag_muted, surface, surface_border, node_fill,
         node_border, line, cluster_fill, note_fill, note_border, diag_hover,
     ] {
@@ -367,8 +375,8 @@ fn hash_style_pair(s: &MarkdownStyle) -> (u64, u64) {
     }
     for c in [
         inline_code_text, quote_text, heading_color, code_text, plain_code_text, link_hover, shortcut_border,
-        strong_color, table_outline, table_col_rule, table_row_hover, table_head_rule, highlight_fg,
-        highlight_current_fg,
+        strong_color, emphasis_color, list_bullet_color, list_number_color, table_outline, table_col_rule,
+        table_row_hover, table_head_rule, highlight_fg, highlight_current_fg,
     ] {
         hash_opt_color(c, state);
     }
@@ -399,15 +407,18 @@ fn hash_style_pair(s: &MarkdownStyle) -> (u64, u64) {
         u8::from(*lead_heading_margin),
         u8::from(*list_outside),
         u8::from(*table_align),
+        u8::from(*inline_code_keep_hyphens),
         u8::from(*shortcut_keycaps),
         u8::from(*table_tabular),
         u8::from(*table_flush_left),
         u8::from(*table_full_width),
         u8::from(*prose_center),
+        u8::from(*prose_center_wide_blocks),
         u8::from(*table_hang_text),
         u8::from(*highlight),
         u8::from(*hover_neighbours),
     ]);
+    list_marker_shapes.hash(state);
     table_shrink.hash(state);
     shell.hash(state);
     syntax.hash(state);
@@ -423,7 +434,7 @@ fn hash_style_pair(s: &MarkdownStyle) -> (u64, u64) {
         ],
         state,
     );
-    hash_f32_pairs(&[*paragraph_margin, *image_margin, *table_margin, *code_margin], state);
+    hash_f32_pairs(&[*paragraph_margin, *image_margin, *table_margin, *code_margin, *list_nested_margin], state);
     hash_f32_pairs(heading_margin, state);
     hash_f32_pairs(block_margin, state);
 
@@ -585,9 +596,14 @@ mod tests {
         // One builder per `style_setters!` arm.
         assert_invalidates(&base, base_true, "text", |s| s.text(c1));
         assert_invalidates(&base, base_true, "heading_color", |s| s.heading_color(c1));
+        assert_invalidates(&base, base_true, "emphasis_color", |s| s.emphasis_color(c1));
+        assert_invalidates(&base, base_true, "list_bullet_color", |s| s.list_bullet_color(c1));
+        assert_invalidates(&base, base_true, "list_number_color", |s| s.list_number_color(c1));
         assert_invalidates(&base, base_true, "code_block_radius", |s| s.code_block_radius(2.0));
         assert_invalidates(&base, base_true, "prose_width", |s| s.prose_width(420.0));
+        assert_invalidates(&base, base_true, "prose_center_wide_blocks", |s| s.prose_center_wide_blocks(true));
         assert_invalidates(&base, base_true, "prose_text_width", |s| s.prose_text_width(420.0));
+        assert_invalidates(&base, base_true, "inline_code_keep_hyphens", |s| s.inline_code_keep_hyphens(true));
         assert_invalidates(&base, base_true, "paragraph_margin", |s| s.paragraph_margin(4.0, 18.0));
         assert_invalidates(&base, base_true, "diff", |s| s.diff(c1, c2));
         assert_invalidates(&base, base_true, "diagram", |s| s.diagram(c1, c2, c1));
@@ -625,6 +641,11 @@ mod tests {
         // Sibling-module builders (`link_icon`, `margin`, `table`, `task`).
         assert_invalidates(&base, base_true, "link_icons", |s| s.link_icons(14.0, 4.0));
         assert_invalidates(&base, base_true, "list_margin", |s| s.list_margin(10.0, 20.0));
+        assert_invalidates(&base, base_true, "list_nested_margin", |s| s.list_nested_margin(2.0, 10.0));
+        assert_invalidates(&base, base_true, "list_marker_shapes", |s| {
+            use crate::markdown::ListMarker::{Circle, Disc, Square};
+            s.list_marker_shapes([Disc, Circle, Square])
+        });
         assert_invalidates(&base, base_true, "quote_margin", |s| s.quote_margin(10.0, 20.0));
         assert_invalidates(&base, base_true, "rule_margin", |s| s.rule_margin(10.0, 20.0));
         assert_invalidates(&base, base_true, "table_outline", |s| s.table_outline(None));

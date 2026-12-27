@@ -172,17 +172,26 @@ impl Prime {
     /// Latest X11 XDND position generation dispatched into the runtime for this window.
     #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
     #[doc(hidden)] pub x11_dnd_gen: std::cell::Cell<u64>,
+    /// Last `(commit_generation, active_modal)` synced to `set_x11_dnd_offer_interest`.
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
+    #[doc(hidden)] pub x11_dnd_interest_key: std::cell::Cell<Option<(u64, Option<usize>)>>,
     /// Hosted `El::native_view` containers (X11 child windows or Wayland subsurfaces), dropped
     /// strictly before `window` and its `wl_surface`.
     #[doc(hidden)] pub native_views: crate::window::shell_hooks::LinuxNativeViews,
     /// Per-surface Wayland behind-window blur controller, dropped strictly before `wl_surface`.
     #[doc(hidden)] pub wayland_backdrop: Option<crate::platform::wayland::backdrop::SurfaceBlur>,
+    /// Last `wp_color_management_v1` generation synced into `EdrWatch` for this window.
+    #[doc(hidden)] pub wayland_color_gen: u64,
     /// Opt-in Wayland same-window SDR <-> HDR10 state and boxed offscreen PQ encode pass.
     #[cfg(feature = "wayland-hdr10")]
     #[doc(hidden)] pub wayland_hdr10: super::wayland_hdr10::WaylandHdr10,
     /// Per-surface Wayland `wp_presentation` feedback handle, dropped strictly before `wl_surface`.
     #[doc(hidden)] pub wayland_present: Option<crate::platform::wayland::presentation::SurfacePresentation>,
     #[doc(hidden)] pub wayland_present_probed: bool,
+    /// Wayland: defers clearing the `wl_surface` opaque region (`set_transparent(true)`) until after
+    /// the first alpha-format buffer is presented so wlroots recomputes visibility against the new
+    /// translucent buffer instead of the previous opaque one (#12140).
+    #[doc(hidden)] pub wayland_pending_transparent: bool,
     /// Per-window Wayland `zxdg_imported_v2` / `xdg_dialog_v1` proxies, dropped strictly before
     /// the window's `xdg_toplevel` and `wl_surface`. Held for its `Drop` implementation.
     #[allow(dead_code)]

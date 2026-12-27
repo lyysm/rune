@@ -55,6 +55,7 @@ fn build_shared_window_core(p: SharedWindowCoreParams<'_>) -> RuntimeCore {
         .unwrap_or(p.defaults.font_smoothing);
     core.set_respect_user_font_smoothing(p.respect_user_font_smoothing);
     core.set_font_smoothing(smoothing);
+    core.set_text_tuning(p.defaults.text_tuning);
     if let Some(emoji) = p.defaults.emoji_family.as_deref() {
         core.set_emoji_family(Some(emoji));
     }
@@ -64,6 +65,8 @@ fn build_shared_window_core(p: SharedWindowCoreParams<'_>) -> RuntimeCore {
     if let Some(on) = p.defaults.trackpad_momentum {
         core.set_trackpad_momentum(on);
     }
+    core.set_scroll_physics(p.defaults.scroll_physics.clone());
+    core.set_key_scroll(p.defaults.key_scroll);
     core.set_in_window_popup_menus(p.defaults.in_window_popup_menus);
     core.set_tab_visits_controls(p.defaults.tab_visits_controls);
     core.set_max_native_materials(p.defaults.max_native_materials);
@@ -118,6 +121,8 @@ fn build_shared_window_core(p: SharedWindowCoreParams<'_>) -> RuntimeCore {
     hooks.on_visibility = spec.on_visibility;
     hooks.on_network_change = spec.on_network_change;
     core.host.has_on_network_change = spec.on_network_change.is_some();
+    hooks.on_input_source_change = spec.on_input_source_change;
+    core.host.has_on_input_source_change = spec.on_input_source_change.is_some();
     hooks.on_clock_change = spec.on_clock_change;
     core.host.has_on_clock_change = spec.on_clock_change.is_some();
     hooks.on_frame_landed = spec.on_frame_landed.as_ref().map(|f| {

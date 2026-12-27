@@ -177,6 +177,10 @@ impl AnyHost for Host {
             main: self.keeps_loop,
         }
     }
+    #[cfg(target_os = "macos")]
+    fn is_on_active_space(&self) -> bool {
+        self.shown_win().is_some_and(|w| crate::platform::reopen::is_on_active_space(&w.window))
+    }
 
     fn wake_deadline(&self) -> Option<Instant> {
         if self.gpu_loss_failed() { return None; }
@@ -238,6 +242,7 @@ impl AnyHost for Host {
             .chain(shown.and_then(|w| w.cursor.reassert_at(now)))
             .chain(self.rest.wake_deadline(paced, settled_idle, now))
             .chain(self.minimized_gpu.deadline())
+            .chain(self.hidden_surface.deadline())
             .chain(self.retire.deadline())
             .chain(self.hidden_drawable_drain_deadline())
             .chain(self.frame_hold.deadline())
@@ -268,7 +273,16 @@ impl AnyHost for Host {
     fn quit_cleanup_hook(&mut self, event_loop: &ActiveEventLoop, cleanup: crate::QuitCleanup) { self.in_turn(|h| h.quit_cleanup_hook_in_turn(event_loop, cleanup)) }
     fn vanish(&mut self) {
         self.idle_inhibit.release(); self.release_shortcuts_inhibit();
-        if let Some(w) = self.shown_win() { w.hide(); }
+        if let Some(w) = self.shown_win() {
+            self.native_handle.capture_vanish_snapshot(|| {
+                crate::window::handle::frame::VanishSnapshot {
+                    placement: crate::window::placement::sample_window_placement(w),
+                    #[cfg(target_os = "macos")]
+                    restorable_state: crate::platform::macos::restorable_state::capture(&w.window),
+                }
+            });
+            w.hide();
+        }
     }
     fn release_window_hook(&mut self) { self.notify_window_released(); }
     #[cfg(any(test, feature = "test-hooks", all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
@@ -320,12 +334,18 @@ impl AnyHost for Host {
     fn memory_warning(&mut self, event_loop: &ActiveEventLoop) { self.in_turn(|h| h.memory_warning_in_turn(event_loop)) }
     fn wants_network_watch(&self) -> bool { !self.life.finished() && self.app.rt().wants_network_watch() }
     fn network_status_changed(&mut self, event_loop: &ActiveEventLoop, status: crate::NetworkStatus, watch_gen: u64) { self.in_turn(|h| h.network_status_changed_in_turn(event_loop, status, watch_gen)) }
+    fn wants_input_source_watch(&self) -> bool { !self.life.finished() && self.app.rt().wants_input_source_watch() }
+    fn input_source_changed(&mut self, event_loop: &ActiveEventLoop, source: &crate::InputSource, watch_gen: u64) { self.in_turn(|h| h.input_source_changed_in_turn(event_loop, source, watch_gen)) }
     fn wants_clock_watch(&self) -> bool { !self.life.finished() && self.app.rt().wants_clock_watch() }
     fn invalidate_dormant_clock_memos(&mut self) { if !self.life.finished() { self.app.rt_mut().invalidate_dormant_clock_memos(); } }
     fn clock_change(&mut self, event_loop: &ActiveEventLoop, kind: crate::ClockChangeKind) { self.in_turn(|h| h.clock_change_in_turn(event_loop, kind)) }
     fn apply_pending(&mut self, event_loop: &ActiveEventLoop) { self.in_turn(|h| h.apply_pending_in_turn(event_loop)) }
     fn reopen(&mut self, event_loop: &ActiveEventLoop) { self.in_turn(|h| h.reopen_in_turn(event_loop)) }
     fn apply_app_color_scheme(&mut self) { self.sync_app_color_scheme(); }
+    #[cfg(any(target_os = "windows", all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
+    fn apply_app_icon(&mut self) {
+        if let Some(w) = &self.win { crate::platform::app_icon::apply_to_window(&w.window); }
+    }
     #[cfg(all(target_os = "windows", feature = "windows-system-material"))]
     fn on_material_policy_changed(&mut self) { self.in_turn(Self::on_material_policy_changed_in_turn) }
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) { self.in_turn(|h| h.new_events_in_turn(event_loop, cause)) }

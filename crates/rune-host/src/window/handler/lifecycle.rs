@@ -9,6 +9,8 @@ impl Windows {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             reset_device_events();
             crate::marks::mark("loop.resumed");
+            #[cfg(target_os = "macos")]
+            crate::app::launch_reason::capture_current_apple_event();
             #[cfg(all(feature = "accessibility", target_os = "macos"))]
             if !crate::a11y::env_a11y_disabled() {
                 crate::a11y_host::install_macos_app_accessibility();
@@ -142,6 +144,10 @@ impl Windows {
             } else {
                 clear_pending_display_ticks();
             }
+            // Finish any turn-scoped macOS work interval after handlers and draws (including
+            // deferred display ticks) and before idle housekeeping.
+            #[cfg(target_os = "macos")]
+            crate::frame::work_interval::finish_turn();
             crate::marks::loop_waits();
             #[cfg(target_os = "macos")]
             crate::overlay::runtime_hooks::shell_presenters::native_menu_settle_standard_menus();
@@ -176,6 +182,7 @@ impl Windows {
                     finished: host.finished(),
                     pending_overlays: host.has_pending_overlays(),
                     pending_shared_windows: host.has_pending_shared_windows(),
+                    pending_window_txs: host.has_pending_window_txs(),
                     pending_focus_window: host.has_pending_focus_window(),
                 }),
                 crate::windows::has_opened(),
@@ -223,7 +230,7 @@ impl Windows {
             if !event_loop.exiting() && !this.retired_gpus.is_empty() {
                 this.retired_gpus.poll_due(now);
             }
-            if !event_loop.exiting() && this.hosts.iter().flatten().any(|host| host.has_pending_focus_window()) {
+            if !event_loop.exiting() && this.hosts.iter().flatten().any(|host| host.has_pending_focus_window() || host.has_pending_window_txs()) {
                 this.cleanup(event_loop);
             }
             #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
@@ -307,6 +314,8 @@ impl Windows {
     }
 
     #[doc(hidden)] pub fn exit_hosts(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "macos")]
+        crate::frame::work_interval::finish_turn();
         clear_pending_display_ticks();
         clear_pending_hover();
         #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -442,6 +451,7 @@ impl Windows {
     #[doc(hidden)] pub finished: bool,
     #[doc(hidden)] pub pending_overlays: bool,
     #[doc(hidden)] pub pending_shared_windows: bool,
+    #[doc(hidden)] pub pending_window_txs: bool,
     #[doc(hidden)] pub pending_focus_window: bool,
 }
 
@@ -458,7 +468,7 @@ impl Windows {
         || has_pending_quit
         || needs_wayland_flash_cleanup
         || hosts.into_iter().any(|h| {
-            h.finished || h.pending_overlays || h.pending_shared_windows || h.pending_focus_window
+            h.finished || h.pending_overlays || h.pending_shared_windows || h.pending_window_txs || h.pending_focus_window
         })
 }
 

@@ -32,6 +32,12 @@ use crate::window::Missed;
     /// pre-stepped multi-window render, or skip).
     fn gate(&mut self) -> Gate;
 
+    /// Optional CPU work-interval budget for an admitted visible frame on macOS. Returning `None`
+    /// (the default) skips work-interval bracketing for hidden, prewarm, or headless frames.
+    #[cfg(target_os = "macos")]
+    #[inline]
+    fn work_interval_budget(&self) -> Option<std::time::Duration> { None }
+
     /// Moves an animated window frame before surface reconfiguration and drawable acquisition.
     #[inline]
     fn before_acquire(&mut self) {}
@@ -300,6 +306,13 @@ fn handle_post_step_drop<H: FrameHost>(
 fn run_step<H: FrameHost>(host: &mut H) -> Result<Outcome, Outcome> {
     let gate = host.gate();
     let (mut phase, action) = begin_after_gate(gate.kind());
+    if let GateAction::Done(outcome) = action {
+        return Err(outcome);
+    }
+    #[cfg(target_os = "macos")]
+    let _work_interval = host
+        .work_interval_budget()
+        .and_then(crate::frame::work_interval::begin);
     let (mut drawable, mut info) = match action {
         GateAction::Done(outcome) => return Err(outcome),
         GateAction::FrameMove => {
@@ -425,7 +438,9 @@ fn run_step<H: FrameHost>(host: &mut H) -> Result<Outcome, Outcome> {
         rt.layer_drop_shadows(),
         rt.backdrop_filters(),
     );
+    renderer.set_layer_render_effects(rt.layer_render_effects());
     renderer.set_presence_blur_cohort(rt.presence_blur_cohort());
+    renderer.set_backdrop_blur_batching(rt.backdrop_blur_batching());
     renderer.set_effect_backdrops(rt.effect_backdrops());
     renderer.set_spatial_nodes(rt.spatial_nodes());
 }

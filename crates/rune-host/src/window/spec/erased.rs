@@ -30,6 +30,7 @@ rune_core::tls::thread_local! {
 #[inline]
 pub fn open_window<S: 'static>(spec: WindowSpec<S>) -> crate::WindowHandle {
     let handle = crate::WindowHandle::new(&spec.key);
+    #[cfg(not(target_arch = "wasm32"))] handle.set_update_owner(spec.app.shared.core.id());
     push_opened(AnyWindowSpec::new_erased(Box::new(Erased { spec, handle: Some(handle.clone()), secondary: false })));
     handle
 }
@@ -176,6 +177,7 @@ impl AnyWindowSpec {
     #[doc(hidden)] pub fn wants_mobile_prewarm(&self, env_cpu_first: Option<&str>) -> bool {
         self.inner().wants_mobile_prewarm(env_cpu_first)
     }
+    #[cfg(any(target_os = "android", test, feature = "test-hooks"))] #[doc(hidden)] pub fn compositor_features(&self) -> rune_gpu::Features { self.inner().compositor_features() }
     #[cfg(any(target_os = "android", test, feature = "test-hooks"))]
     #[doc(hidden)] pub fn android_render_policy(&self) -> crate::platform::target_hooks::AndroidRenderPolicy {
         self.inner().android_render_policy()
@@ -237,6 +239,7 @@ trait ErasedWindow {
     fn start(self: Box<Self>, inherited: crate::app::Args, cx: crate::window::Start<'_>) -> Option<Box<dyn crate::window::AnyHost>>;
     #[cfg(any(target_os = "android", test, feature = "test-hooks"))]
     fn wants_mobile_prewarm(&self, env_cpu_first: Option<&str>) -> bool;
+    #[cfg(any(target_os = "android", test, feature = "test-hooks"))] fn compositor_features(&self) -> rune_gpu::Features { rune_gpu::Features::empty() }
     #[cfg(any(target_os = "android", test, feature = "test-hooks"))]
     fn android_render_policy(&self) -> crate::platform::target_hooks::AndroidRenderPolicy { Default::default() }
     #[cfg(any(target_os = "android", test, feature = "test-hooks"))]
@@ -384,6 +387,7 @@ impl<S: 'static> ErasedWindow for Erased<S> {
     fn wants_mobile_prewarm(&self, env_cpu_first: Option<&str>) -> bool {
         wants_mobile_prewarm_core(self.spec.app.cpu_first, self.spec.app.gpu.is_some(), env_cpu_first)
     }
+    #[cfg(any(target_os = "android", test, feature = "test-hooks"))] fn compositor_features(&self) -> rune_gpu::Features { self.spec.app.compositor.as_ref().map_or(rune_gpu::Features::empty(), |c| c.features()) }
     #[cfg(any(target_os = "android", test, feature = "test-hooks"))]
     fn android_render_policy(&self) -> crate::platform::target_hooks::AndroidRenderPolicy {
         crate::platform::target_hooks::AndroidRenderPolicy::from_app(&self.spec.app)
@@ -448,6 +452,7 @@ impl<S: 'static> ErasedWindow for ErasedShared<S> {
     fn wants_mobile_prewarm(&self, env_cpu_first: Option<&str>) -> bool {
         wants_mobile_prewarm_core(crate::CpuFirst::Auto, false, env_cpu_first)
     }
+    #[cfg(any(target_os = "android", test, feature = "test-hooks"))] fn compositor_features(&self) -> rune_gpu::Features { self.spec.compositor.as_ref().map_or(rune_gpu::Features::empty(), |c| c.features()) }
     #[cfg(any(target_os = "android", test, feature = "test-hooks"))]
     fn into_android_page(self: Box<Self>, _subscribe: &mut dyn FnMut(crate::platform::target_hooks::MobileIncomingSinks)) -> crate::platform::target_hooks::ErasedAndroidPage {
         let ErasedShared { spec, shared_state, handle } = *self;
@@ -717,6 +722,7 @@ mod hosted {
         fn try_resolve_args(&mut self, inherited: Args) -> Result<Args, StartError> { self.spec.app.try_resolve_args(inherited) }
         fn build(self: Box<Self>, req: HostedBuildRequest<'_>, on_core: &mut dyn FnMut(&mut RuntimeCore)) -> Result<HostedBuiltWindow, StartError> {
             let Erased { spec: WindowSpec { key, mut app, options, .. }, handle, secondary } = *self;
+            app.apply_launch_reason(crate::app::launch_reason());
             if req.sync_window_options { app.window_options = options.clone(); } else { app.window_options.copy_runtime_overrides(&options); }
             let shared_defaults = SharedWindowDefaults::from_app(&app);
             #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
@@ -748,6 +754,7 @@ mod hosted {
             if let Some(attach) = attach_playground { attach(&mut rt, playground, &spec, req.playground, req.variant, false).map_err(StartError::Headless)?; }
             #[cfg(feature = "hot")]
             let state_addr = format!("{:p}", crate::runtime::handler_state_ref(&rt.state) as *const dyn std::any::Any as *const ());
+            #[cfg(not(target_arch = "wasm32"))] if let Some(h) = &handle { h.bind_update_sink(shared.core.id(), &shared); }
             let (shared_core, shortcuts_core, min_size) = (shared.core.clone(), shared.shortcuts.core_arc(), spec.min_size);
             let rt = match shared_state {
                 Some(ss) => HostRuntime::from_owned_with_shared(rt, ss, req.waker.clone(), shared_defaults.clone()),
@@ -767,6 +774,7 @@ mod hosted {
             let defaults = shared_state.defaults_clone::<SharedWindowDefaults>();
             let shared: Arc<Shared<S>> = Arc::default();
             if req.connect_shared { shared.core.connect(req.waker.clone()); }
+            #[cfg(not(target_arch = "wasm32"))] handle.bind_update_sink(defaults.owner_app_id, &shared);
             let shortcuts = ShortcutsGuard::attach(&shared, req.waker.clone(), true, false);
             let menus = MenuGuard::attach(&shared, true);
             let on_frame_stage = if req.scope_observability { spec.on_frame_stage.take() } else { None }.map(|(gate, mut f)| crate::frame::stage::StageRegistration { gate, hook: Box::new(move |e: &crate::FrameStageEvent| f(e)) });

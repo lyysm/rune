@@ -11,7 +11,7 @@ mod inline;
 mod source_copy;
 
 pub(crate) use blocks::WINDOW_BLOCKS_MIN;
-pub(in crate::markdown) use blocks::math as window_math;
+pub(in crate::markdown) use blocks::{ProseCap, math as window_math};
 #[cfg(test)]
 pub(in crate::markdown) use blocks::{estimate_top_block_height, style_estimates_digest};
 pub(super) use chunks::{ChunkIndex, GROUP_BLOCKS, LEAF_SIZE};
@@ -184,6 +184,8 @@ pub(super) struct Flow {
     pub(super) ink: Option<Color>,
     /// Whether they're in a block quote.
     pub(super) quoted: bool,
+    /// The alert kind of the innermost enclosing block quote, or `None` for a plain quote or outside one.
+    pub(super) alert: Option<AlertKind>,
     /// How much narrower than the text column they are: list indents and quote rules.
     pub(super) inset: f32,
     /// The columns a nested list's copied markers are indented by (`"  - "` under `"- "`).

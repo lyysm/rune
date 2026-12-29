@@ -56,12 +56,15 @@ impl super::Renderer {
         #[cfg(feature = "native-surface")]
         super::runtime_hooks::prepare_gpu_surfaces(self, device, queue, rt, size);
         self.set_fade_stops(rt.fade_stops());
+        self.set_dither(rt.dither());
         self.set_element_shaders(rt.element_shaders());
         self.set_layer_masks(rt.layer_masks());
         self.set_layer_motion_blurs(rt.layer_motion_blurs());
         self.set_layer_scroll_fade_blurs(rt.layer_scroll_fade_blurs());
         self.set_layer_drop_shadows(rt.layer_drop_shadows());
+        self.set_layer_render_effects(rt.layer_render_effects());
         self.set_backdrop_filters(rt.backdrop_filters());
+        self.set_backdrop_blur_batching(rt.backdrop_blur_batching());
         self.set_presence_blur_cohort(rt.presence_blur_cohort());
         self.set_effect_backdrops(rt.effect_backdrops());
         self.set_spatial_nodes(rt.spatial_nodes());

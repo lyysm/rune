@@ -42,6 +42,7 @@ pub(crate) type DockMenuProvider = Box<dyn Fn() -> Option<Retained<NSMenu>>>;
 pub(crate) type ReopenHandler = Box<dyn Fn(bool) -> bool>;
 pub(crate) type ShouldTerminateHandler = fn() -> usize;
 pub(crate) type WillTerminateDeferHandler = fn() -> bool;
+pub(crate) type DidFinishLaunchingHandler = fn();
 pub(crate) type ContinueUserActivityHandler = fn(&AnyObject) -> bool;
 pub(crate) type RemoteNotificationHandler = fn(Option<&AnyObject>);
 pub(crate) type StandardMenuActionHandler = fn(&NSView, Sel);
@@ -54,6 +55,8 @@ thread_local! {
     static REOPEN_HANDLER: RefCell<Option<ReopenHandler>> = const { RefCell::new(None) };
     static SHOULD_TERMINATE_HANDLER: Cell<Option<ShouldTerminateHandler>> = const { Cell::new(None) };
     static WILL_TERMINATE_DEFER_HANDLER: Cell<Option<WillTerminateDeferHandler>> =
+        const { Cell::new(None) };
+    static DID_FINISH_LAUNCHING_HANDLER: Cell<Option<DidFinishLaunchingHandler>> =
         const { Cell::new(None) };
     static CONTINUE_USER_ACTIVITY_HANDLER: Cell<Option<ContinueUserActivityHandler>> =
         const { Cell::new(None) };
@@ -236,6 +239,21 @@ pub(crate) fn set_will_terminate_defer_handler(handler: Option<WillTerminateDefe
     }
 }
 
+pub(crate) fn set_did_finish_launching_handler(handler: Option<DidFinishLaunchingHandler>) {
+    if MainThreadMarker::new().is_some() {
+        DID_FINISH_LAUNCHING_HANDLER.set(handler);
+    }
+}
+
+pub(crate) fn invoke_did_finish_launching_handler() {
+    std::panic::catch_unwind(|| {
+        if let Some(handler) = DID_FINISH_LAUNCHING_HANDLER.get() {
+            handler();
+        }
+    })
+    .ok();
+}
+
 pub(crate) fn should_defer_will_terminate() -> bool {
     std::panic::catch_unwind(|| {
         WILL_TERMINATE_DEFER_HANDLER.get().is_some_and(|handler| handler())
@@ -387,6 +405,17 @@ pub(crate) struct ActiveDirectKeyDown {
     pub(crate) replacement: Option<Range<usize>>,
     pub(crate) defer_dead_key_preedit: bool,
     pub(crate) deferred_preedit: Option<(String, Option<(usize, usize)>)>,
+}
+
+impl ActiveDirectKeyDown {
+    /// Takes a buffered direct commit and its paired replacement range before a subsequent
+    /// `setMarkedText:` opens a new preedit in the same `keyDown:`, canceling Option dead-key
+    /// deferral because text has already been committed.
+    pub(crate) fn take_commit_for_preedit(&mut self) -> Option<(String, Option<Range<usize>>)> {
+        let commit = self.commit.take()?;
+        self.defer_dead_key_preedit = false;
+        Some((commit, self.replacement.take()))
+    }
 }
 
 /// Decides whether an `insertText:replacementRange:` call without marked text during `keyDown:`
@@ -696,7 +725,7 @@ impl super::view::RuneView {
             }
         }
         self.update_modifiers(event, false);
-        self.queue_event(WindowEvent::MouseInput { device_id: super::DEVICE_ID, state, button });
+        self.queue_event(WindowEvent::MouseInput { device_id: super::DEVICE_ID, state, button, time: super::gestures::event_time(event) });
     }
 
     pub(crate) fn mouse_motion(&self, event: &NSEvent) {
@@ -739,6 +768,7 @@ impl super::view::RuneView {
         self.queue_event(crate::event::WindowEvent::CursorMoved {
             device_id: super::DEVICE_ID,
             position,
+            time: super::gestures::event_time(event),
         });
         super::cursor::retry_pending_cursor(self);
     }

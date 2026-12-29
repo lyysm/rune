@@ -113,7 +113,7 @@ pub use renderers::{
     uninstall_math_renderer,
 };
 pub use style::{DEFAULT_DIAGRAM_MAX_ITEMS, DiagramPaint, ListMarker, MAX_DIAGRAM_ITEMS, MarkdownStyle};
-pub use table::{Table, TablePlan, TableShrink};
+pub use table::{Table, TableBleed, TablePlan, TableShrink};
 pub use task::TaskActiveMark;
 pub use text_links::TextLink;
 pub use transform::{InputEdit, InputTransform, parse_with_transform};
@@ -143,7 +143,7 @@ use cache::{
 };
 pub(super) use frames::CodeWire;
 use frames::FrameWire;
-use frames::{CodeFrameFn, CodeWrapFn, DetailsWire, DiffFrameFn, QuoteWire, TableCollapsedFn, TableColumnHiddenFn, TableFrameFn, TableHeaderCellFn, TaskWire};
+use frames::{AlertTitleWire, CodeFrameFn, CodeWrapFn, DetailsWire, DiffFrameFn, QuoteWire, TableCollapsedFn, TableColumnHiddenFn, TableFrameFn, TableHeaderCellFn, TaskWire};
 #[cfg(test)]
 use parser::parse_doc;
 #[cfg(test)]
@@ -229,7 +229,7 @@ pub struct Markdown {
     stream_key: Option<StreamSourceKey>,
     style: Option<MarkdownStyle>,
     block_keys: Vec<(usize, String)>,
-    highlights: Vec<(Vec<Range<usize>>, Highlight)>,
+    highlights: highlight::Highlights,
     dialect: Dialect,
     input_transform: Option<InputTransform>,
     reveal: f32,
@@ -259,6 +259,7 @@ pub struct Markdown {
     inline_text: Option<inline_text::InlineTextWire>,
     inline_text_key: Option<u64>,
     selectable: bool,
+    drag_selection: bool,
     word_at: Option<LinkWire>,
     copy_source: bool,
     copy_source_with: Option<source_map::CopySourceWithFn>,
@@ -279,6 +280,8 @@ pub struct Markdown {
     code_wrap: Option<CodeWrapFn>,
     code_wrap_key: Option<u64>,
     quote_frame: Option<QuoteWire>,
+    alert_title: Option<AlertTitleWire>,
+    alert_title_key: Option<u64>,
     details: Option<DetailsWire>,
     table_frame: Option<TableFrameFn>,
     table_header_cell: Option<TableHeaderCellFn>,
@@ -354,6 +357,7 @@ impl Markdown {
             && self.diff_frame.is_none()
             && (self.code_wrap.is_none() || self.code_wrap_key.is_some())
             && self.quote_frame.is_none()
+            && (self.alert_title.is_none() || self.alert_title_key.is_some())
             && self.details.is_none()
             && ((self.table_frame.is_none() && self.table_header_cell.is_none()) || self.table_frame_key.is_some())
             && ((self.table_collapsed.is_none() && self.table_column_hidden.is_none()) || self.table_state_key.is_some())
@@ -388,6 +392,12 @@ impl Markdown {
         };
         let settled_greedy_tail =
             !self.streaming && self.justify && self.reveal_lines.is_none() && render::has_streamed_greedy_doc(doc_id);
+        let mut fence_doc = doc_id;
+        let table_stamp = if !self.streaming && self.scroll_wide && cache_meta.as_ref().is_none_or(|(h, _)| h.has_pipe()) {
+            table::maybe_advance_settled_doc(style, &mut fence_doc, view_doc_slot)
+        } else {
+            0
+        };
         let root = if let Some((hints, src_digest)) = cache_meta {
             let renderer_gen =
                 if hints.has_fence() || hints.may_have_math() { renderers::renderer_generation() } else { 0 };
@@ -397,7 +407,7 @@ impl Markdown {
             // `text_width` (`diagram_frame`, `code_wrap`, `link_help`, and `link_favicon` do not).
             let include_text_width =
                 self.windowed || self.on_visible_blocks.is_some() || hints.has_pipe() || self.code_frame.is_some();
-            let h = self.memo_digest(
+            let mut h = self.memo_digest(
                 src_ref.len(),
                 src_digest,
                 style,
@@ -407,12 +417,17 @@ impl Markdown {
                 settled_greedy_tail,
                 renderer_gen,
             );
+            if table_stamp != 0 {
+                let mut mh = memo::PairHasher::new();
+                (h, table_stamp).hash(&mut mh);
+                h = mh.finish128();
+            }
             rune::memo::cached(h, || {
-                let fence_doc = doc_id.or_else(|| view_doc_slot.map(render::finish_view_doc_id));
+                let fence_doc = fence_doc.or_else(|| view_doc_slot.map(render::finish_view_doc_id));
                 self.render_uncached(style, borrowed_src, doc_id, fence_doc, settled_greedy_tail, true)
             })
         } else {
-            let fence_doc = doc_id.or_else(|| view_doc_slot.map(render::finish_view_doc_id));
+            let fence_doc = fence_doc.or_else(|| view_doc_slot.map(render::finish_view_doc_id));
             self.render_uncached(style, borrowed_src, doc_id, fence_doc, settled_greedy_tail, false)
         };
         let root = if let Some(k) = root_key { root.key(k) } else { root };
@@ -447,6 +462,7 @@ impl Markdown {
             || self.code_frame.is_some()
             || self.diagram_frame.is_some()
             || self.code_wrap.is_some()
+            || self.alert_title.is_some()
             || self.table_frame.is_some()
             || self.table_header_cell.is_some()
             || self.table_collapsed.is_some()
@@ -507,7 +523,7 @@ impl Markdown {
             style_digest.1,
             renderer_gen,
             (u64::from(self.reveal.to_bits()) << 32) | u64::from(flags),
-            u64::from(alerts) | (u64::from(details) << 1) | (u64::from(html_breaks) << 2) | (u64::from(footnotes) << 3) | (u64::from(self.word_break as u8) << 8),
+            u64::from(alerts) | (u64::from(details) << 1) | (u64::from(html_breaks) << 2) | (u64::from(footnotes) << 3) | (u64::from(self.drag_selection) << 4) | (u64::from(self.word_break as u8) << 8),
         ];
         let mut buf = [0u8; 64];
         for (chunk, word) in buf.chunks_exact_mut(8).zip(words) {
@@ -528,6 +544,7 @@ impl Markdown {
                 self.code_frame.as_ref().and(self.code_frame_key),
                 self.diagram_frame.as_ref().and(self.diagram_frame_key),
                 self.code_wrap.as_ref().and(self.code_wrap_key),
+                self.alert_title.as_ref().map(|w| (w.type_id, self.alert_title_key)),
                 has_table_frame.then_some(self.table_frame_key).flatten(),
                 has_table_state.then_some(self.table_state_key).flatten(),
             );
@@ -726,6 +743,8 @@ impl Markdown {
 
 #[cfg(test)]
 mod block_window_tests;
+#[cfg(test)]
+mod details_tests;
 #[cfg(test)]
 mod growth_window_tests;
 #[cfg(test)]

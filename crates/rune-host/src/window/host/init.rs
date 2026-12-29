@@ -89,6 +89,7 @@ impl HostWaker {
     #[doc(hidden)] pub options: WindowOptions,
     #[doc(hidden)] pub logical_position: Option<(f64, f64)>,
     #[doc(hidden)] pub initial_placement: Option<crate::WindowPlacement>,
+    #[doc(hidden)] pub offscreen_placement: crate::OffscreenPlacement,
     #[doc(hidden)] pub full_screen_display: Option<crate::DisplayTarget>,
     #[doc(hidden)] pub centered: bool,
     #[doc(hidden)] pub macos_window: crate::MacWindowOptions,
@@ -166,6 +167,7 @@ impl Host {
         incoming: IncomingListeners,
     ) -> Self {
         let WindowSpec { mut app, options, key, on_created } = window_spec;
+        app.apply_launch_reason(crate::app::launch_reason());
         let open = app.open;
         let mut prep = core::prepare_window(
             core::WindowPrepare {
@@ -223,6 +225,7 @@ impl Host {
             on_placement,
             logical_position,
             initial_placement,
+            offscreen_placement,
             full_screen_display,
             centered,
         } = std::mem::take(&mut app.placement);
@@ -231,6 +234,7 @@ impl Host {
             titlebar: app.titlebar,
             logical_position,
             initial_placement,
+            offscreen_placement,
             full_screen_display,
             centered,
             macos_window: std::mem::take(&mut app.macos_window),
@@ -335,6 +339,7 @@ impl Host {
             &shared.core,
             &prep.base.prepared.waker,
         );
+        prep.base.native_handle.bind_update_sink(shared.core.id(), &shared);
         let shortcuts = ShortcutsGuard::attach(&shared, prep.base.prepared.waker.clone(), false, prep.base.wayland);
         let mut menus = crate::overlay::runtime_hooks::shell_presenters::native_menu_attach(&shared, false);
         menus.sync_app_menu_title(rt.core_mut());
@@ -393,6 +398,7 @@ impl Host {
             mut options,
             logical_position,
             initial_placement,
+            offscreen_placement,
             full_screen_display,
             centered,
             macos_window,
@@ -581,6 +587,7 @@ impl Host {
             native_handle.native.skip_taskbar.store(windows_window.skip_taskbar, Ordering::Release);
         }
         let mut reopen = ReopenState::new(open_as);
+        reopen.offscreen_placement = offscreen_placement;
         reopen.full_screen_display = full_screen_display;
         if let Some(saved) = initial_placement {
             let (pos, size) = crate::window::placement::placement_to_reopen_state(
@@ -594,6 +601,9 @@ impl Host {
             );
         }
         let idle_inhibit = crate::platform::idle_inhibit::IdleInhibit::new(keep_awake, geometry.title.as_ref());
+        let first_present = crate::window::state::FirstPresentHold::new(
+            options.is_first_present_deferred() && !(cfg!(target_os = "macos") && macos_window.launcher),
+        );
         Host {
             app_woken,
             chrome,
@@ -610,6 +620,8 @@ impl Host {
             window_backdrop,
             backdrop_wants_transparent: false,
             recreating_for_transparency: false,
+            #[cfg(target_os = "windows")]
+            transparent_cpu_fallback: Default::default(),
             resize_anchor,
             aspect_ratio,
             frame_latency,
@@ -630,6 +642,7 @@ impl Host {
             pacing_config: PacingConfig { ambient_period, unfocused_period, focused: true },
             slot,
             life: Life::Unopened,
+            first_present,
             keeps_loop,
             geometry,
             geometry_watch: Default::default(),
@@ -733,6 +746,7 @@ impl Host {
             idle_inhibit,
             shortcuts_inhibit: crate::platform::shortcuts_inhibit::ShortcutsInhibit::new(inhibit_shortcuts, Arc::new(move || { shortcuts_proxy.send_event(WakeEvent::App(slot)).ok(); })),
             keyboard_layout_gen: None,
+            stall_present: Default::default(),
             #[cfg(target_os = "macos")]
             present_log,
             #[cfg(any(target_os = "macos", target_os = "windows"))]

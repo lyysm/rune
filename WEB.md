@@ -53,7 +53,7 @@ the script prints raw and gzip wasm sizes. Configure gzip or Brotli on the stati
 the corresponding transfer size.
 
 ```text
-usage: web-build.sh PACKAGE [--example NAME] [--features LIST] [--no-default-features] [--out DIR] [--opt] [--opt-level z|s|3|none] [--opt-by brotli|raw] [--size] [--size-report|--report] [--report-json] [--dev] [--watch] [--no-html] [--names] [--dual-gpu] [--webgl-feature FEATURE]
+usage: web-build.sh PACKAGE [--example NAME] [--features LIST] [--no-default-features] [--out DIR] [--opt] [--opt-level z|s|3|none] [--opt-by brotli|raw] [--size] [--strip-panics] [--strip-debug-fmt] [--size-report|--report] [--report-json] [--dev] [--watch] [--no-html] [--names] [--dual-gpu] [--webgl-feature FEATURE]
 ```
 
 `--dual-gpu` (`--split-webgl`), `--webgl-feature`, and `--webgl-lto` are deprecated; see
@@ -105,24 +105,57 @@ cost in your build before changing toolchains:
   (including packed, non-NUL-terminated Rust `&'static str` literals) and reports total and
   Rune-attributed counts and bytes.
 
-On **stable Rust** (this repo pins `1.99.1`), panic strings and `.rs` paths cannot be completely
-removed from a `wasm32` release build:
+On **stable Rust** (this repo pins `1.99.1`), `-C panic=immediate-abort`
+([`rust-lang/rust#147286`](https://github.com/rust-lang/rust/issues/147286), which also requires
+`-Z build-std`), `-Z location-detail=none`
+([`rust-lang/cargo#14511`](https://github.com/rust-lang/cargo/issues/14511)), and
+`-Z fmt-debug=none|shallow` ([`rust-lang/rust#129709`](https://github.com/rust-lang/rust/issues/129709))
+remain nightly-only, so `rustc` still emits `core::panic::Location` (file, line, column) at every
+`#[track_caller]` call into `core`/`std` (slice/`Vec` indexing, `RefCell::borrow`, division,
+`Option::unwrap`).
 
-- `-C panic=immediate-abort` ([`rust-lang/rust#147286`](https://github.com/rust-lang/rust/issues/147286),
-  which also requires `-Z build-std`), `-Z location-detail=none`
-  ([`rust-lang/cargo#14511`](https://github.com/rust-lang/cargo/issues/14511)), and
-  `-Z fmt-debug=none|shallow` ([`rust-lang/rust#129709`](https://github.com/rust-lang/rust/issues/129709))
-  are all still nightly-only.
-- Even without explicit `panic!` or `expect` calls, stable `rustc` emits `core::panic::Location`
-  (file, line, column) at every `#[track_caller]` call into `core`/`std` (slice/`Vec` indexing,
-  `RefCell::borrow`, division, `Option::unwrap`). `scripts/web-build.sh` passes
-  `--remap-path-prefix` for `$HOME` and `$CARGO_HOME` to keep local builder directories out of
-  those paths (Cargo's `profile.trim-paths`, stabilized in Rust `1.101.0`, likewise sanitizes path
-  prefixes rather than removing `Location` entries).
-- Trapping directly via `core::arch::wasm32::unreachable()` would bypass `std::panic::set_hook`
-  and disable `crates/rune/src/platform/web/panic_hook.rs` (`runepanic` DOM events,
-  `data-rune-panicked`, observer/listener/timer teardown, `App::on_panic`, and
-  `App::recover_panics`).
+To strip panic-formatting code and embedded `.rs` source paths on **stable Rust** without nightly or
+`rust-src`, pass the opt-in `--strip-panics` flag to `scripts/web-build.sh` (release-only,
+`panic = "abort"`, composable with `--size` and `--split`):
+
+```sh
+scripts/web-build.sh my-app --size --strip-panics --size-report --out target/web
+# Optional: also stub <T as core::fmt::Debug>::fmt to return Ok(()) (empty, like -Z fmt-debug=none):
+scripts/web-build.sh my-app --size --strip-panics --strip-debug-fmt --out target/web
+# Or run the rewriter directly on a named .wasm before stripping its name section:
+rune strip-panics app.wasm -o app.stripped.wasm
+```
+
+What `--strip-panics` does:
+
+- **Preserves `runepanic` and teardown:** Compiles the `wasm32` target with
+  `--cfg rune_strip_panics` (and `--remap-path-prefix` for the workspace root alongside `$HOME` and
+  `$CARGO_HOME`), skipping `std::panic::set_hook` and `PanicHookInfo` formatting while exporting a
+  tiny `__rune_panic_notify` entry point. `rune strip-panics` rewrites guaranteed-diverging
+  (`-> !`) `core`/`alloc`/`std` panic-entry functions to call `__rune_panic_notify` and then
+  execute `unreachable` (OOM, `nounwind`, and cleanup-panic entry points trap directly without
+  calling the hook; non-diverging helpers such as `set_hook`, `take_hook`, `catch_unwind`, and
+  `panic_count` are untouched). On a panic, Rune still disconnects observers/listeners/GPU
+  surfaces, marks `data-rune-panicked="true"`, dispatches `runepanic` with
+  `detail: { message: "panic (details stripped)", location: null, phase, island }`, and runs
+  `App::on_panic` (previously chained `std::panic::set_hook` handlers and `panic = "unwind"`
+  `App::recover_panics` do not run). Pass `--no-hook` to `rune strip-panics` to emit bare
+  `unreachable` instead.
+- **Drops dead panic/formatting code:** Runs a conservative pure-Rust reachability pass that
+  collapses newly unreachable defined function bodies to `unreachable` without remapping function
+  indices, then lets `wasm-bindgen` and (when `wasm-opt` is on `PATH`)
+  `wasm-opt --dce --vacuum --remove-unused-module-elements --remove-unused-names` drop the dead
+  stubs and unused module elements before the normal `-Oz` pass.
+- **Scrubs embedded `.rs` source paths:** Zeroes `core::panic::Location` file-path bytes (plus
+  `len`, `line`, and `col`, leaving a non-null pointer so `Location::file()` reads as `""`) and
+  remaining root-anchored `.rs` path strings in the `data` section without shifting linear-memory
+  offsets or touching adjacent packed literals or `scheme://` URLs. When active `i32.const` segments
+  are disjoint on a defined 32-bit memory with no `memory.init`/`data.drop`, leading/trailing and
+  `>= 16`-byte interior zero runs are trimmed/split (updating `DataCount` when present) so raw
+  bytes shrink as well as gzip/Brotli.
+- **Optional `--strip-debug-fmt`:** Replaces `<T as core::fmt::Debug>::fmt` bodies matching
+  `(i32, i32) -> i32` with `Ok(())` (`i32.const 0`), matching `-Z fmt-debug=none`. Keep this off if
+  your app renders `{:?}` output on non-panic paths.
 
 To minimize `core::fmt` and diagnostic strings on **stable**:
 
@@ -167,15 +200,45 @@ when a build changes it, and the generated page dynamically cache-busts `app.js`
 instead). A failed build leaves the page as it was. Each build stages its files in `.next`,
 renames them into place, and prunes stale build-managed artifacts while preserving custom files
 (such as an unmarked `index.html`, `favicon.ico`, or `_headers`), so a page loading mid-build
-gets one build's `app.js` and `app_bg.wasm`. Under `--dev --watch` (single-module builds), the
-generated page swaps the rebuilt Wasm module in place without calling `location.reload()`: it
-pre-fetches `app.js` and streams/compiles `app_bg.wasm` while the current frame stays visible,
-saves `App::dev_state`, cleanly exits the running instance through `window.__runeDevTeardown`,
-and boots the new module while keeping the document and loaded `document.fonts` intact (falling
-back to a full page reload if teardown or startup fails). Swapping still resets app state unless
-the app opts in with `App::dev_state(save, restore)`, which carries opaque bytes across
-`--dev --watch` swaps and reloads via `sessionStorage` (no-op in release builds; see
-`examples/web-hello`).
+gets one build's `app.js` and `app_bg.wasm`.
+
+Under `--dev --watch`, the generated page updates without calling `location.reload()`:
+
+- **In-page module swap with live WebGPU reuse (single-module and `--split` fallback):** The page
+  pre-fetches `app.js` and streams/compiles `app_bg.wasm` while the current frame stays visible,
+  saves `App::dev_state`, and exits the running instance through `window.__runeDevTeardown`. In
+  debug builds, teardown parks the live WebGPU `GPUAdapter`, `GPUDevice` (after releasing the old
+  module's scratch pools and mipmap cache, and keeping its negotiated canvas profile), and
+  Rune-owned `<canvas>` on `globalThis.__runeDevGpu` for one-shot adoption by the next module. The
+  new module adopts them synchronously via the same path as `App::with_gpu`, skipping
+  `requestAdapter`, `requestDevice`, swapchain probing, and `CpuCanvas` boot while keeping the
+  document and loaded `document.fonts` intact. If the parked device was lost, lacks a newly
+  required feature, or the app switches to `CpuFirst::Only` / supplies its own `App::with_gpu`,
+  Rune destroys the parked handle and initializes cleanly. Full-module swaps still re-run
+  `App::init` and reset in-memory state unless the app opts in with `App::dev_state(save, restore)`,
+  which carries opaque bytes across swaps and reloads via `sessionStorage` (no-op in release
+  builds; see `examples/web-hello`). If teardown or startup fails, `reload.js` falls back to
+  `location.reload()`.
+- **Cold split-chunk hot-swap (`--split --dev --watch`):** Before tearing down `main`, the page
+  calls `splitLoader.hotSwap(manifestUrl, { cacheBust })`. When `main.hash` (canonical `main`
+  bytes excluding `rune_build_id`), `shared.hash`, `chunk_tag`, chunk order, and every chunk's
+  declared `imports` and `split_points` are unchanged, only changed cold chunks are updated:
+  already-loaded changed chunks are fetched, verified, checked for compatible Wasm imports,
+  in-bounds `Table(0)` active element ranges, and active data-segment ranges contained within the
+  previously loaded chunk's ranges, then re-instantiated directly into the live `Table(0)`. The
+  page then calls `window.__runeDevRebuild(buildId)` to advance the Rust split loader's pinned
+  `build_id`, clear cached memos, invalidate layout and the view tree (and notify `rune::hot`'s
+  hub when the `hot` feature is enabled), and request an urgent redraw — keeping `main`, the GPU
+  device, and all in-memory app state alive without re-running `App::init`. Unloaded changed
+  chunks simply have their manifest entry refreshed for their next lazy load. Whenever `main`,
+  `shared`, imports, `Table(0)` bounds, or active data-segment layout change, it falls back
+  automatically to the in-page module swap above with `App::dev_state` and the adopted WebGPU
+  device/canvas.
+- **Relationship to `rune dev` and `rune/hot`:** `rune dev` (with `dx`/`subsecond` function-body
+  patching and native `cdylib` reload) remains the desktop dev loop; web builds use
+  `scripts/web-build.sh --dev --watch` (or `--split --dev --watch`). The `rune/hot` Cargo feature
+  compiles cleanly on `wasm32-unknown-unknown` so shared desktop+web crates do not have to strip
+  it, with `subsecond` jump-table patching and the TCP devserver listener disabled on `wasm32`.
 
 ## Dual-variant compatibility builds (`--dual-gpu`, deprecated)
 
@@ -274,7 +337,9 @@ scripts/web-build.sh web-split --split --out target/web-split
 node scripts/check-web-split.mjs
 ```
 
-`--split` is a release-only build that implies `--size`, runs `rune split`, optimizes `app_bg.wasm`
+`--split` implies `--size` in release builds (combine with `--fast` for quick release-profile
+chunk checks, or `--dev` / `--dev --watch` for `web-dev` builds with cold-chunk hot-swapping),
+runs `rune split`, optimizes `app_bg.wasm`
 and each chunk independently (comparing 1x `wasm-opt -Oz` against the unoptimized module by
 Brotli-11 size, or gzip-9 fallback, unless `--opt-by` or `--opt-level` overrides it; on split
 builds, `app_bg.wasm` is compared before `--finalize-manifest` hashes `main` and stamps the
@@ -533,8 +598,9 @@ pub fn start() {
 From your app's workspace, run `path/to/rune/scripts/web-build.sh your-package`. The script
 selects one cdylib, or one binary if there is no cdylib. `--example NAME` selects a Cargo
 example. `--features LIST` and `--no-default-features` go to the app's build as cargo takes
-them, so an app can turn off for the web what a browser can't do. Disable Rune's `hot` and
-`native-file-dialog` features on wasm; apps targeting browsers without WebAssembly JSPI and
+them, so an app can turn off for the web what a browser can't do. Disable Rune's
+`native-file-dialog` feature on wasm (`hot` compiles cleanly on `wasm32` without `subsecond`
+patching; use `scripts/web-build.sh --dev --watch` for web live reload); apps targeting browsers without WebAssembly JSPI and
 `exnref` must also disable Rune's default `jspi` feature (`default-features = false` on `rune`,
 re-enabling the browser features they need as shown in
 [All browsers: `spawn_local` and `AppHandle::update`](#all-browsers-spawn_local-and-apphandleupdate)).
@@ -595,6 +661,7 @@ one winit event loop and (on WebGPU) one GPU device, while keeping per-canvas li
 - **Shared state (`S`):** call `app.web_island("board", board_view)` (or `app.web_island_with(WebIsland::new(...))`, or dynamically `handle.mount_web_island(...)`). Mutating `S` in any island—or via `AppHandle::update`—automatically invalidates and schedules redraws on sibling islands sharing `S`.
 - **Independent state:** pass `WindowSpec::new("board", board_spec).canvas_id("board")` to `app.window(...)`, call `rune::web::mount_island("board", App::new(board_spec))`, or start another inline `App::new(board_spec).canvas_id("board").try_run()?`.
 - **Clean unmount:** call `IslandHandle::unmount()` to release that island's DOM listeners, `ResizeObserver`, canvas surface, borrowed canvas attributes, and `[data-rune-a11y]` mirror without disturbing sibling islands.
+- **Same-origin child documents and pop-out windows:** `Tx::open_shared_window`, `AppHandle::open_shared_window`, and `App::shared_window` open a real same-origin browser popup window via `window.open` (passing `popup=yes`, size, position/centering, and `resizable` as window features) sharing `S` with the opener. Rune attaches the popup's canvas, input/focus/clipboard/IME listeners, styles, `[data-rune-a11y]` mirror, observers, visibility tracking, and `requestAnimationFrame` to that canvas's `ownerDocument` and `defaultView`, so the popup keeps drawing while the opener tab is hidden. `Tx::focus_window`, `Tx::close_window`, `WindowHandle` close/focus/move/resize/placement, `Cx::window_key`, `on_close` (on `pagehide`/`unload` or programmatic close), and `on_open_failed` (when the browser blocks the popup or initialization fails) all apply. Call `Tx::open_shared_window` from a user-gesture handler to satisfy browser popup blockers. Direct canvases mounted via `WebIsland::from_canvas` / `rune::web::mount_canvas` in another same-origin document also inherit `ownerDocument` / `defaultView` scoping.
 
 ### Hosting islands from JavaScript and React
 
@@ -1044,6 +1111,22 @@ software keyboard while leaving the hidden input as `document.activeElement` (fo
 hardware keyboard or iPad's keyboard-hide key), the field remains focused and keeps drawing its
 caret like a native iOS text field, and tapping it again re-presents the keyboard.
 
+**Caret blink rate:** browsers expose no API to read the OS cursor blink rate (such as Windows'
+`GetCaretBlinkTime` / `CursorBlinkRate`, macOS's `NSTextInsertionPointBlinkPeriodOn`/`Off`, or
+Linux's `cursor-blink` / `cursor-blink-time`), so Rune Web — and any other target outside native
+Windows, macOS, and Linux — defaults to a fixed 500 ms on / 500 ms off cycle. Enabling
+`prefers-reduced-motion: reduce` keeps carets steady, and individual fields can opt out with
+`El::caret_blink(false)` (or process-wide via `rune::set_caret_blink_timeout(Duration::ZERO)`). To
+honor a user-chosen blink rate, call `rune::set_caret_blink_rate` from Rust (`CaretBlinkRate::System`,
+`CaretBlinkRate::Off`, `CaretBlinkRate::symmetric(phase)`, or `CaretBlinkRate::Period { on, off }`),
+or supply it from the host page in JavaScript — before mount with `globalThis.RUNE_CARET_BLINK`, or
+live while any canvas or island is mounted with `globalThis.rune.setCaretBlink(value)`. Accepted JS
+values are `false` / `'off'` / `0` (steady caret), a positive number in milliseconds (symmetric
+on/off), `{ on, off }` in milliseconds (asymmetric; non-positive or non-finite disables blinking),
+or `null` / `undefined` / `'system'` (restore the 500 ms default). Positive phases clamp to
+`50 ms..=60 s`, Rust's `set_caret_blink_rate` takes precedence over the host-page value, and
+persistence (such as `localStorage`) stays in the host app.
+
 Secure fields use an `<input type="password">` with `autocomplete="current-password"` and
 autocorrect, autocapitalize and spellcheck disabled. It is emptied after every input; the
 model's secret is never mirrored into the DOM. Single-grapheme `insertText` events append at
@@ -1266,7 +1349,10 @@ fall back to `CpuPainter` (a page made with `--html` stays readable without eith
 in-canvas windows and overlays over the main canvas (on both CPU 2D and WebGPU) with z-order,
 click-to-focus, draggable title bars, edge resize handles, close buttons, and `WindowHandle`
 placement/close support. It has no native menus, drag-out, low-level `AudioOutput`, `Recorder`, `Thumbnails`,
-built-in HTTP client (see [HTTP requests (fetch)](#http-requests-fetch)) or hot patching.
+built-in HTTP client (see [HTTP requests (fetch)](#http-requests-fetch)), or desktop `subsecond`
+function-body patching (instead, `scripts/web-build.sh --dev --watch` performs in-page Wasm module
+swaps reusing the live WebGPU device/adapter/canvas, and `--split --dev --watch` hot-swaps changed
+cold chunks into the live `Table(0)` when `main`, `shared`, imports, and data layout are unchanged).
 Browser notifications (`rune-notify`) use the `Notification` API in secure `Window` contexts
 (`permission`, `request_permission`, `post`, `remove`, and `on_click` focusing the window), and
 `rune::taskbar::set_app_badge` calls `navigator.setAppBadge` / `clearAppBadge` where supported

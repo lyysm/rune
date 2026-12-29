@@ -149,6 +149,13 @@ impl AnyHost for Host {
     }
     fn has_pending_shared_windows(&self) -> bool { self.app.has_pending_shared_windows() }
     fn take_pending_shared_windows(&mut self) -> Vec<crate::AnyWindowSpec> { self.app.take_pending_shared_windows() }
+    fn has_pending_window_txs(&self) -> bool { !self.app.rt().host.pending_window_txs.is_empty() }
+    fn take_pending_window_txs(&mut self) -> Vec<crate::el::WindowTxRequest> {
+        std::mem::take(&mut self.app.rt_mut().host.pending_window_txs)
+    }
+    fn apply_window_tx(&mut self, event_loop: &ActiveEventLoop, f: Box<dyn FnOnce(&mut crate::Tx)>) {
+        self.in_turn(|h| h.apply_window_tx_in_turn(event_loop, f));
+    }
     fn has_pending_focus_window(&self) -> bool { self.app.rt().host.pending_focus_window.is_some() }
     fn take_pending_focus_window(&mut self) -> Option<(std::num::NonZeroU64, String)> {
         self.app.rt_mut().host.pending_focus_window.take()
@@ -220,7 +227,7 @@ impl AnyHost for Host {
         #[cfg(target_os = "macos")]
         let unphased_scroll_due = win.and_then(|w| w.native.pacing.as_ref()).and_then(|p| p.unphased_scroll_hold_deadline(now));
         #[cfg(target_os = "macos")]
-        let gesturing = self.app.rt().wheel_gesture_active() || unphased_scroll_due.is_some();
+        let gesturing = self.app.rt().wheel_gesture_active() || unphased_scroll_due.is_some() || win.is_some_and(|w| w.native.momentum_pace.has_pending());
         #[cfg(not(target_os = "macos"))]
         let (unphased_scroll_due, gesturing): (Option<Instant>, bool) = (None, false);
         let settled_idle = self.idle && !gesturing && !self.has_trace_frames();
@@ -353,8 +360,30 @@ impl AnyHost for Host {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) { self.in_turn(|h| h.resumed_in_turn(event_loop)) }
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: WakeEvent) { self.in_turn(|h| h.user_event_in_turn(event_loop, event)) }
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) { self.in_turn(|h| h.window_event_in_turn(event_loop, id, event)) }
+    #[cfg(target_os = "macos")]
+    fn work_interval_budget(&self) -> Option<std::time::Duration> {
+        if self.life.finished() || !self.life.shown() || !self.life.uncovered() {
+            return None;
+        }
+        let w = self.win.as_ref()?;
+        if w.minimized() {
+            return None;
+        }
+        let now = crate::time::now();
+        let period = w
+            .native
+            .pacing
+            .as_ref()
+            .map(|p| p.effective_period_at(now))
+            .or_else(|| crate::frame::work_interval::period_from_hz(w.cached_display_hz()));
+        Some(crate::frame::work_interval::frame_budget(period, None, now))
+    }
     fn pointer_motion(&mut self, dx: f64, dy: f64) {
         if !self.app.rt().wants_raw_pointer_motion() { return; }
+        #[cfg(target_os = "macos")]
+        if let Some(budget) = self.work_interval_budget() {
+            crate::frame::work_interval::begin_turn(budget);
+        }
         self.in_turn(|h| h.pointer_motion_in_turn(dx, dy));
     }
     fn app_drag_screen(&self, pos: winit::dpi::PhysicalPosition<f64>) -> Option<crate::window::app_drag::AppDragScreenPoint> {

@@ -1,6 +1,6 @@
 //! Secondary native windows that share an existing app's state `S`.
 
-use super::{LinuxWindowOptions, MacWindowOptions, OpenAs, ResizeAnchor, ResizeEdges, TransientSpec, WindowOptions, WindowPlacement, WindowsWindowOptions};
+use super::{LinuxWindowOptions, MacWindowOptions, OffscreenPlacement, OpenAs, ResizeAnchor, ResizeEdges, TransientSpec, WindowOptions, WindowPlacement, WindowsWindowOptions};
 use crate::{CloseResponse, ColorScheme, Cx, El, FontSmoothing, Ime, KeyEvent, Mods, Titlebar, Tx, WindowBackdrop, WindowHandle};
 
 /// Description of a secondary native window that renders and mutates an existing app's shared
@@ -459,6 +459,13 @@ impl<S: 'static> SharedWindowSpec<S> {
         self
     }
 
+    /// Sets how a restored window frame is handled when it lies outside the connected displays,
+    /// like [`App::offscreen_placement`](crate::App::offscreen_placement).
+    pub fn offscreen_placement(mut self, policy: OffscreenPlacement) -> Self {
+        self.placement.offscreen_placement = policy;
+        self
+    }
+
     /// Sets this window's initial outer position in logical desktop points, like
     /// [`WindowSpec::logical_position`](crate::WindowSpec::logical_position).
     pub fn logical_position(mut self, position: (f64, f64)) -> Self {
@@ -522,7 +529,6 @@ impl<S: 'static> SharedWindowSpec<S> {
 
 type SharedWindowPayload = (Box<dyn std::any::Any>, WindowHandle);
 
-#[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)] pub fn new_shared_window_request<S: 'static>(
     spec: SharedWindowSpec<S>,
     handle: WindowHandle,
@@ -542,13 +548,7 @@ impl<S: 'static> crate::el::SharedWindowOpen for SharedWindowSpec<S> {
 
     fn into_shared_window_open(self) -> (WindowHandle, Option<crate::el::SharedWindowRequest>) {
         let handle = WindowHandle::new(&self.key);
-        #[cfg(not(target_arch = "wasm32"))]
         let request = Some(new_shared_window_request(self, handle.clone()));
-        #[cfg(target_arch = "wasm32")]
-        let request = {
-            let _ = self;
-            None
-        };
         (handle, request)
     }
 }

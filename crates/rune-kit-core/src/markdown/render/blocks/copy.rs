@@ -205,13 +205,20 @@ fn parse_diff_line(child_path: &str) -> Option<usize> {
 }
 
 #[inline]
-fn strip_pad_wrapper(path: &str) -> &str {
-    path.strip_prefix("#0/").unwrap_or(path)
+fn strip_pad_wrapper(mut path: &str) -> &str {
+    while let Some(rest) = path.strip_prefix("#0/") {
+        path = rest;
+    }
+    path
 }
 
 #[inline]
 fn parse_quote_step(rel_path: &str) -> Option<(usize, &str)> {
-    let rest = strip_pad_wrapper(rel_path).strip_prefix("#1/")?;
+    let p = strip_pad_wrapper(rel_path);
+    let rest = p
+        .strip_prefix("#1/")
+        .or_else(|| p.strip_prefix("details-summary/"))
+        .or_else(|| p.strip_prefix("details-body/"))?;
     let (seg, tail) = rest.split_once('/').unwrap_or((rest, ""));
     Some((seg.strip_prefix('b')?.parse::<usize>().ok()?, tail))
 }

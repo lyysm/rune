@@ -13,6 +13,7 @@
 
 pub mod atlas;
 pub mod backdrop_math;
+mod blend_draw;
 mod bounds;
 pub mod dither;
 pub mod effects_pod;
@@ -43,13 +44,16 @@ pub use backdrop_math::{
     gap_touches_region, jimenez_down13, level_scissor, levels, plan_effect_backdrop_batches,
     plan_region, rects_overlap, slot_scissor, slot_unclipped_rect_px, summarize_gap,
 };
+pub use blend_draw::{push_blended_draw, push_blended_draw_in_clip};
 pub use bounds::{
     LAYER_AFFINE_PARAM, LayerTransform, affine_bounds, invert_affine_2x3, turned_bounds,
     unturn_point_2x3,
 };
 pub use dither::{
-    DITHER_ZERO_GATE, GRADIENT_ALPHA_DITHER, GRADIENT_RGB_DITHER, SHADOW_ALPHA_DITHER,
-    can_skip_dithered_alpha_8bit, dither_alpha, dither_gradient, grain, pcg2d, zero_gate,
+    DITHER_ZERO_GATE, GRADIENT_ALPHA_DITHER, GRADIENT_RGB_DITHER, LAYER_DITHER_ALPHA_BIT,
+    LAYER_DITHER_FULL_BIT, LAYER_DITHER_MASK, LayerDither, SHADOW_ALPHA_DITHER,
+    can_skip_dithered_alpha_8bit, dither_alpha, dither_gradient, dither_layer, grain, pcg2d,
+    zero_gate,
 };
 pub use effects_pod::{
     BlurCohortSlot, DropShadowEntry, LAYER_DROP_SHADOW_PARAM, LAYER_MASK_PARAM,
@@ -79,7 +83,8 @@ pub use paint_shader::{
 pub use place::Points;
 pub use render_effect::{
     BLUR_DOWNSAMPLE_SIGMA, BLUR_SIGMA_SCALE, BlurKernel, BlurPlan, BlurStyle,
-    MAX_BLUR_DOWNSAMPLE_STEPS, MAX_BLUR_KERNEL_RADIUS, MAX_BLUR_KERNEL_TAPS,
+    LAYER_RENDER_EFFECT_PARAM, LayerRenderEffectDraw, MAX_BLUR_DOWNSAMPLE_STEPS,
+    MAX_BLUR_KERNEL_RADIUS, MAX_BLUR_KERNEL_TAPS,
     MAX_RENDER_EFFECT_SIGMA, RenderEffect, RenderEffectChain, blur_premul_f32, blur_support_radius,
     plan_blur, radius_to_sigma, sanitize_effect_sigma, sigma_to_radius,
 };

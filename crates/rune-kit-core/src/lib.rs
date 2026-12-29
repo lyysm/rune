@@ -50,6 +50,8 @@ pub mod search;
 pub mod shell;
 #[cfg(feature = "sortable")]
 pub mod sortable;
+#[cfg(feature = "subtitles")]
+pub mod subtitles;
 #[cfg(feature = "swipe-row")]
 pub mod swipe_row;
 pub mod syntax;
@@ -215,7 +217,7 @@ pub use markdown::{
     AlertKind, Case, CodeFrame, DiagramFrame, DiagramPaint, DiffFrame, FenceContext, Highlight, ImageFrame,
     InlineBlockKind, InlineBoxItem, InlineBoxPlacement, InlineDecorations, InlineMathContext,
     InlineTextCtx, InputEdit, InputTransform, ListMarker, Markdown, MarkdownRenderers, MarkdownSourceMap, MarkdownStyle,
-    MissingImage, QuoteFrame, TableFrame, TableHeaderCell, TableShrink, TaskActiveMark, TextLink,
+    MissingImage, QuoteFrame, TableBleed, TableFrame, TableHeaderCell, TableShrink, TaskActiveMark, TextLink,
 };
 #[cfg(feature = "media-viewer")]
 pub use media_viewer::{
@@ -346,6 +348,8 @@ pub use sortable::{
     SortableLabel, SortableLayout, SortableLiftStyle, SortableList, SortableMove, SortableMultiMove, SortablePhase,
     SortableReveal, SortableState, SortableTarget, watch_ghost_host, watch_scroll_viewport,
 };
+#[cfg(feature = "subtitles")]
+pub use subtitles::{SubtitleOverlay, SubtitleOverlayStyle};
 #[cfg(feature = "swipe-row")]
 pub use swipe_row::{
     SwipeAction, SwipeActionTone, SwipeActions, SwipeConfig, SwipeContextMenu, SwipeEffect, SwipeEvent, SwipePhase,

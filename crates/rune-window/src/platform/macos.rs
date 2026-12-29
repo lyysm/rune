@@ -643,6 +643,17 @@ pub fn set_will_terminate_defer_handler(handler: Option<fn() -> bool>) {
     let _ = handler;
 }
 
+/// Registers an optional main-thread callback invoked at the start of
+/// `RuneApplicationDelegate::applicationDidFinishLaunching:`, before initial events are
+/// dispatched (while AppKit's launch Apple Event is still current).
+#[cfg(target_os = "macos")]
+pub fn set_did_finish_launching_handler(handler: Option<fn()>) {
+    #[cfg(feature = "macos")]
+    crate::macos::hooks::set_did_finish_launching_handler(handler);
+    #[cfg(not(feature = "macos"))]
+    let _ = handler;
+}
+
 /// Synchronously runs `RuneApplicationDelegate`'s idempotent `LoopExiting` teardown on the main
 /// thread (used to finish a termination deferred by [`set_will_terminate_defer_handler`]).
 #[cfg(target_os = "macos")]
@@ -787,3 +798,4 @@ pub use super::macos_quit_key::{
     QuitKeyAction, QuitKeyInput, QuitKeyTracker, is_command_only, is_quit_key_chars,
 };
 pub use super::macos_quit_key::{QuitKeyPhase, set_quit_key_interception};
+pub mod work_interval;

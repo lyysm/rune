@@ -2,13 +2,19 @@
 //! `webgpu::exports` and `noop::exports` 1:1.
 
 pub mod command;
+pub(crate) mod density_map;
 pub mod descriptors;
 mod external_sync;
+mod raw_create;
 pub mod resources;
 pub(crate) mod scratch;
 mod shader;
 pub mod surface;
+mod ycbcr;
 
+pub use density_map::{VkFragmentDensityMap, VkFragmentDensityMapDesc};
+pub use raw_create::VkCreateInstanceError;
+pub use ycbcr::{VkYcbcrConversionDesc, VkYcbcrSampler};
 pub use external_sync::{
     ExternalBarrierOp, ExternalQueueFamily, VkExternalSignal, VkExternalWait, VkSubmitError,
 };
@@ -300,6 +306,12 @@ impl Adapter {
         &self,
         desc: &DeviceDescriptor<Label<'_>>,
     ) -> Ready<Result<(Device, Queue), RequestDeviceError>> {
+        let unsupported = desc.required_features - self.0.features();
+        if !unsupported.is_empty() {
+            return ready(Err(RequestDeviceError::from_message(format!(
+                "Vulkan device does not support required features: {unsupported:?}",
+            ))));
+        }
         match self.0.open(desc) {
             Ok((dev, queue)) => ready(Ok((Device(dev, Arc::default()), Queue(queue)))),
             Err(err) => ready(Err(RequestDeviceError::from_message(err.to_string()))),
@@ -408,6 +420,9 @@ impl Device {
         Texture::valid(raw)
     }
 
+    /// Checks or waits for GPU progress, frees completed retained resources (including batches
+    /// behind pending callbacks that `Queue::submit` skips), and runs ready map, work-done, and
+    /// external-texture drop callbacks.
     pub fn poll(&self, poll_type: PollType) -> Result<PollStatus, PollError> {
         let mapped = poll_type.map_index(|idx| idx.index);
         match self.0.poll(mapped) {
@@ -429,7 +444,7 @@ impl Device {
             Ok(b) => Buffer::valid(b),
             Err(err) => {
                 let hub = Arc::clone(&self.0.shared.error_hub);
-                resources::report_vk_error(&hub, &err);
+                resources::report_vk_error_for(&hub, desc.label, &err);
                 Buffer::invalid(hub, desc.size, desc.usage)
             }
         }
@@ -441,7 +456,7 @@ impl Device {
             Ok(t) => Texture::valid(t),
             Err(err) => {
                 let hub = Arc::clone(&self.0.shared.error_hub);
-                resources::report_vk_error(&hub, &err);
+                resources::report_texture_error(&hub, desc, &err);
                 Texture::invalid(hub, desc)
             }
         }
@@ -580,7 +595,9 @@ impl Device {
     }
 
     #[must_use]
-    pub fn create_render_pipeline(&self, desc: &RenderPipelineDescriptor<'_>) -> RenderPipeline {
+    pub fn create_render_pipeline(&self, desc: &RenderPipelineDescriptor<'_>) -> RenderPipeline { self.create_render_pipeline_inner(desc, None) }
+
+    pub(super) fn create_render_pipeline_inner(&self, desc: &RenderPipelineDescriptor<'_>, fragment_density_map: Option<vk::Format>) -> RenderPipeline {
         let saved_layouts = desc.layout.map(|l| Arc::clone(&l.layouts)).unwrap_or_default();
         let Some(layout) = desc.layout.and_then(|l| l.raw.as_ref()) else {
             self.0
@@ -649,6 +666,11 @@ impl Device {
                     .collect()
             })
             .unwrap_or_default();
+        if let Some((i, fmt)) = super::pipeline_check::first_non_renderable_color_target(&targets, self.features()) {
+            let label = desc.label.unwrap_or("RenderPipeline");
+            self.0.shared.error_hub.report_validation(format!("{label}: color target {i} format {fmt:?} is not color-renderable"));
+            return RenderPipeline::new(None, saved_layouts);
+        }
         let raw_desc = RenderPipelineDesc {
             layout,
             vertex_entry: vs_entry.as_str(),
@@ -660,7 +682,7 @@ impl Device {
             multisample: desc.multisample,
             cache: desc.cache.and_then(|c| c.raw.as_deref()),
         };
-        match self.0.create_render_pipeline(&raw_desc, vs, fs) {
+        match super::multiview::create_render_pipeline(&self.0, &raw_desc, desc.multiview_mask, vs, fs, fragment_density_map) {
             Ok(p) => RenderPipeline::new(Some(p), saved_layouts),
             Err(err) => {
                 resources::report_vk_error(&self.0.shared.error_hub, &err);
@@ -776,7 +798,11 @@ const INLINE_BIND_GROUP_ENTRIES: usize = 12;
 const INLINE_PIPELINE_LAYOUTS: usize = 8;
 
 #[cfg(test)]
+mod density_map_tests;
+#[cfg(test)]
 mod parity_tests;
+#[cfg(test)]
+mod raw_create_tests;
 #[cfg(test)]
 mod resources_tests;
 #[cfg(test)]

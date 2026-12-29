@@ -3,27 +3,50 @@
 use super::{NodeId, PaintKeep, RuntimeCore, SCAN_DYNAMIC_EXCL, SCAN_LAYOUT_CAND, SCAN_LIFTED_EXCL, SCAN_MOVED, state};
 use crate::runtime::paint::PaintSlotExt;
 
-/// Whether `n`'s `Live` bindings are all unsmoothed, non-tween colour bindings whose updates
-/// latch through `scene` (and bump `node.epoch` outside the direct-fill patch path), so settled
-/// unmutated bindings do not disqualify `n` or its ancestors from `PaintKeep` subtree reuse.
+/// Whether every `Live` binding on `n` reaches paint through tracked invalidation, so settled
+/// bindings do not disqualify `n` or its ancestors from `PaintKeep` subtree reuse:
+///
+/// - Unsmoothed, non-tween colour bindings bump `node.epoch` when they latch outside the
+///   direct-fill patch path.
+/// - Non-tween opacity, offset, and size/fraction bindings (including smoothed bindings and
+///   declarative `animated_width` / `animated_height` / `animated_height_auto`) are read from
+///   `Scene` and layout alone; updates enter `PaintKeep::moved` via `Scene::paint_changed` or
+///   relayout's `record_moved*`, and `collapsing` transitions bump `node.epoch`.
+///
+/// Linear tweens (clock-driven), `Scale` (tracked in `static_scales` / `dynamic_ok`), smoothed
+/// colours, rotation, blur, shaders, and other properties stay excluded and fail closed.
 #[inline]
 pub(super) fn live_bindings_static_ok(n: &super::Node) -> bool {
     use crate::live::Property;
     n.live.is_empty()
         || n.live.iter().all(|b| {
-            b.enter.is_none()
-                && b.leave.is_none()
-                && !b.is_tween()
-                && matches!(
-                    b.property,
+            !b.is_tween()
+                && match b.property {
                     Property::Fill
-                        | Property::TextColor
-                        | Property::Border
-                        | Property::Shadow
-                        | Property::GradientTop
-                        | Property::GradientBottom
-                )
+                    | Property::TextColor
+                    | Property::Border
+                    | Property::Shadow
+                    | Property::GradientTop
+                    | Property::GradientBottom => b.enter.is_none() && b.leave.is_none(),
+                    Property::Opacity
+                    | Property::Offset
+                    | Property::Width
+                    | Property::Height
+                    | Property::WidthFrac
+                    | Property::HeightFrac => true,
+                    _ => false,
+                }
         })
+}
+
+/// Whether `r` carries an active or retired `live_w_frac` / `live_h_frac` binding.
+#[inline]
+pub(crate) fn has_size_frac(r: &crate::runtime::types::NodeRare) -> bool {
+    use crate::live::Property;
+    r.retired_size_frac != 0
+        || r.live
+            .iter()
+            .any(|b| matches!(b.property, Property::WidthFrac | Property::HeightFrac))
 }
 
 /// Updates the stored focus stamp in place without reallocating `prev_focus` when possible.
@@ -174,6 +197,61 @@ pub(super) fn live_bindings_static_ok(n: &super::Node) -> bool {
         }
     }
     sync_focus_stamp(k, cur_focus, cur_flags, cur_default_ring);
+}
+
+/// Cascades `SCAN_MOVED` from `paint.origin_moved` into descendants that `Scene` does not report
+/// itself. The caller clears `paint.origin_moved` after `reconcile_virtual_origin_steps`.
+///
+/// Normally stops at scene-mounted (`!is_implicit_static()`) nodes because `Scene` propagates
+/// origin moves to them directly. When any live slot left `IMPLICIT_STATIC` since the last paint,
+/// it may have been inserted into `Scene` already resting at its post-move position without
+/// entering `paint_changed` or `origin_moved`, so the walk continues through scene-mounted nodes
+/// as well (and still runs if `implicit_static_count()` just dropped to zero).
+#[doc(hidden)] pub fn cascade_origin_moved(rt: &mut RuntimeCore, n: usize) {
+    let materialized = rt.tree.take_implicit_materialized();
+    if (rt.tree.implicit_static_count() != 0 || materialized)
+        && rt.tree.topo_is_synced()
+        && !rt.paint.origin_moved.is_empty()
+    {
+        const CASCADED: u8 = super::SCAN_CLEAN;
+        let state::PaintState { origin_moved, keep, .. } = &mut rt.paint;
+        let k = keep.or_insert();
+        for &id in origin_moved.iter() {
+            if let Some(i) = rt.tree.slot_of_id(id)
+                && i < n
+                && (k.scan_flags[i] & CASCADED) == 0
+                && rt.tree.first_present_child(i).is_some()
+            {
+                k.scan_flags[i] |= CASCADED;
+                let mut cursor = rt.tree.walk_present_from_skip(i);
+                while let Some(c) = cursor.next() {
+                    if c == i { continue; }
+                    if c >= n
+                        || (!materialized && !rt.tree.node(c).is_implicit_static())
+                        || (k.scan_flags[c] & CASCADED) != 0
+                    {
+                        cursor.skip_subtree(c);
+                        continue;
+                    }
+                    k.scan_flags[c] |= SCAN_MOVED | CASCADED;
+                }
+            }
+        }
+        for &id in origin_moved.iter() {
+            if let Some(i) = rt.tree.slot_of_id(id) && i < n && (k.scan_flags[i] & CASCADED) != 0 {
+                k.scan_flags[i] &= !CASCADED;
+                let mut cursor = rt.tree.walk_present_from_skip(i);
+                while let Some(c) = cursor.next() {
+                    if c == i { continue; }
+                    if c >= n || (k.scan_flags[c] & CASCADED) == 0 {
+                        cursor.skip_subtree(c);
+                        continue;
+                    }
+                    k.scan_flags[c] &= !CASCADED;
+                }
+            }
+        }
+    }
 }
 
 /// Marks only nodes whose link hover/press/focus paint is active on the current or previous

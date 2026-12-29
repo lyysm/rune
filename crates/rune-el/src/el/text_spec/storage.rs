@@ -139,6 +139,7 @@ impl std::ops::DerefMut for TextRare {
     #[doc(hidden)] pub font_features: Vec<([u8; 4], u16)>,
     pub line_height_mode: crate::text::LineHeightMode,
     pub word_break: crate::text::WordBreak,
+    pub wrap_trailing_spaces: bool,
     pub text_wrap: Option<crate::text::TextWrap>,
     pub text_box_trim: crate::text::TextBoxTrim,
     pub text_box_edge: crate::text::TextBoxEdge,
@@ -158,6 +159,8 @@ impl std::ops::DerefMut for TextRare {
     #[doc(hidden)] pub rich_style: Option<crate::edit::RichStyle>,
     pub text_stroke: Option<TextStroke>,
     #[doc(hidden)] pub text_shadows: Vec<TextShadow>,
+    #[doc(hidden)] pub text_stroke_ranges: Vec<(u32, u32, Option<TextStroke>)>,
+    #[doc(hidden)] pub text_shadow_ranges: Vec<(u32, u32, Option<TextShadow>)>,
     pub code_block_style: crate::edit::CodeBlockStyle,
     #[doc(hidden)] pub text_gradient: Option<Box<crate::Gradient>>,
     pub text_path: Option<Box<super::TextPath>>,
@@ -248,6 +251,7 @@ impl Clone for TextExtra {
             font_features: self.font_features.clone(),
             line_height_mode: self.line_height_mode,
             word_break: self.word_break,
+            wrap_trailing_spaces: self.wrap_trailing_spaces,
             text_wrap: self.text_wrap,
             text_box_trim: self.text_box_trim,
             text_box_edge: self.text_box_edge,
@@ -267,6 +271,8 @@ impl Clone for TextExtra {
             rich_style: self.rich_style,
             text_stroke: self.text_stroke,
             text_shadows: self.text_shadows.clone(),
+            text_stroke_ranges: self.text_stroke_ranges.clone(),
+            text_shadow_ranges: self.text_shadow_ranges.clone(),
             code_block_style: self.code_block_style,
             text_gradient: self.text_gradient.clone(),
             text_path: self.text_path.clone(),
@@ -389,6 +395,7 @@ impl Empty for TextExtra {
         font_features: Vec::new(),
         line_height_mode: crate::text::LineHeightMode::Relative,
         word_break: crate::text::WordBreak::Normal,
+        wrap_trailing_spaces: false,
         text_wrap: None,
         text_box_trim: crate::text::TextBoxTrim::None,
         text_box_edge: crate::text::TextBoxEdge::TEXT,
@@ -401,6 +408,7 @@ impl Empty for TextExtra {
         line_fills: Vec::new(), blocks: Vec::new(), soft_breaks: Vec::new(),
         pills: Vec::new(), pill_colors: None,
         rich_style: None, text_stroke: None, text_shadows: Vec::new(),
+        text_stroke_ranges: Vec::new(), text_shadow_ranges: Vec::new(),
         code_block_style: crate::edit::CodeBlockStyle::DEFAULT, text_gradient: None,
         text_path: None, copy_edit: None, grid_cell_extras: Vec::new(),
     };
@@ -478,6 +486,7 @@ impl TextExtra {
             + vec_cap_bytes(&self.line_widgets) + vec_cap_bytes(&self.line_fills)
             + vec_cap_bytes(&self.blocks) + vec_cap_bytes(&self.soft_breaks) + vec_cap_bytes(&self.pills)
             + vec_cap_bytes(&self.text_shadows)
+            + vec_cap_bytes(&self.text_stroke_ranges) + vec_cap_bytes(&self.text_shadow_ranges)
             + self.middle_truncate.as_ref().map_or(0, |m| cow_cap_bytes(&m.ellipsis))
             + opt_box_bytes(&self.middle_truncate_options)
             + self.middle_truncate_options.as_deref().map_or(0, crate::text::MiddleTruncateOptions::retained_bytes)

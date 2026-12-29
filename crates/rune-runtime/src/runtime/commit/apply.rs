@@ -736,7 +736,7 @@ impl RuntimeCore {
                     if in_row == RowLayout::Snaps && !stack_row && !live_rect && (!lands || (shift.is_some() && !instant_changes)) && !tx.relayout && !follows_window && !out_of_sight
                         && let Some(p) = parent
                     {
-                        if self.tree.first_present_child(p) == Some(i) && flying.is_none() && !rides_bottom && let Some(drawn) = self.scene.get(id, prop::FRAME) {
+                        if in_flow && self.tree.first_present_child(p) == Some(i) && flying.is_none() && !rides_bottom && let Some(drawn) = self.scene.get(id, prop::FRAME) {
                             let dy = drawn.y - scene_rect.y;
                             if dy.abs() > 1.0 / 64.0 {
                                 if top_moved.is_empty() { top_moved.resize(cap, 0.0); }
@@ -744,7 +744,7 @@ impl RuntimeCore {
                             }
                         }
                         let tm = top_moved.get(p).copied().unwrap_or(0.0);
-                        if tm.abs() > 1.0 / 64.0 && flying.is_none() && !rides_bottom {
+                        if in_flow && tm.abs() > 1.0 / 64.0 && flying.is_none() && !rides_bottom {
                             let left = self.motion.slide_with_row(self.tree.slots_slice(), p, id, tm);
                             (row_jump, reorder_jump) = (left, left);
                             if left == 0.0 {
@@ -756,6 +756,12 @@ impl RuntimeCore {
                     if let Some(f) = flying {
                         self.retarget_flying_cold(f, i, parent_slid, (node_local, scene_rect), (layout_anim, anim_l));
                     } else if !live_rect {
+                        if layout_anim.x != Anim::INSTANT
+                            && let Some(p) = parent
+                            && live_size::is_center_clamped(&taffy, self.tree.node(i))
+                        {
+                            self.rebase_center_clamped_in_apply(id, p, old, &taffy, &old_scratch, &undo, scene_rect);
+                        }
                         let was = self.scene.store().target(id, prop::FRAME).or_else(|| self.scene.get(id, prop::FRAME));
                         let mut frame_anim = if has_above_node
                             && !self.scene.store().is_animating(id, prop::FRAME)

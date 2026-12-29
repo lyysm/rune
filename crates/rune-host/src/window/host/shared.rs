@@ -89,6 +89,7 @@ struct SharedHostFinish {
     options: crate::windows::WindowOptions,
     logical_position: Option<(f64, f64)>,
     initial_placement: Option<crate::WindowPlacement>,
+    offscreen_placement: crate::OffscreenPlacement,
     full_screen_display: Option<crate::DisplayTarget>,
     centered: bool,
     open_as: crate::windows::OpenAs,
@@ -268,6 +269,7 @@ fn finish_shared_host(typed: Box<dyn WindowApp>, p: SharedHostFinish) -> Host {
             options: p.options,
             logical_position: p.logical_position,
             initial_placement: p.initial_placement,
+            offscreen_placement: p.offscreen_placement,
             full_screen_display: p.full_screen_display,
             centered: p.centered,
             macos_window: p.macos_window,
@@ -401,6 +403,7 @@ impl Host {
         let prep = prepare_shared_host(&spec.key, handle, cx, extract_startup_token, spec.size, &args);
         let shared: Arc<Shared<S>> = Arc::default();
         let shared_core = connect_shared_core(&shared.core, &prep.prepared.waker);
+        prep.native_handle.bind_update_sink(defaults.owner_app_id, &shared);
         let shortcuts =
             ShortcutsGuard::attach(&shared, prep.prepared.waker.clone(), false, prep.wayland);
         let menus = crate::overlay::runtime_hooks::shell_presenters::native_menu_attach(&shared, false);
@@ -480,6 +483,7 @@ impl Host {
                 options: spec.options,
                 logical_position: spec.placement.logical_position,
                 initial_placement: spec.placement.initial_placement,
+                offscreen_placement: spec.placement.offscreen_placement,
                 full_screen_display: spec.placement.full_screen_display,
                 centered: spec.placement.centered,
                 open_as: spec.open_as,

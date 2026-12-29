@@ -115,7 +115,7 @@ fn bump_atlas_page(
         && info.unmasked
         && !n.collapsing()
         && n.vis.clip.is_none_or(|f| f == [0.0; 4])
-        && n.vis.cold.get().is_none_or(|c| c.mask.is_none() && c.motion_blur.is_none())
+        && n.vis.cold.get().is_none_or(|c| c.mask.is_none() && c.motion_blur.is_none() && c.render_effect.is_none())
         && n.growth.is_none()
         && !(n.virtual_list()
             && (rt.paint.row_dy_at(i) != 0.0 || rt.virtual_growth_origin(i) != 0.0))
@@ -143,7 +143,7 @@ fn bump_atlas_page(
     let mut layout_vis = base_common_ok
         && base_vis_ok
         && !n.vis_flags.no_pixel_snap()
-        && !n.cold.get().is_some_and(|nc| nc.rare.get().is_some_and(|r| r.retired_size_frac != 0))
+        && !n.cold.get().is_some_and(|nc| nc.rare.get().is_some_and(crate::runtime::paint::keep::scan::invalidation::has_size_frac))
         && !(n.vis.tracks_press() && rt.scene_get(n.id, P_PRESS).unwrap_or(0.0) != 0.0)
         && (rt.scene.store().active_len() == 0 || !rt.scene.store().is_node_animating(n.id));
     let mut shift_off = common_ok

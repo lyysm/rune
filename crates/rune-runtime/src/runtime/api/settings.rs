@@ -133,6 +133,8 @@ impl<S: 'static> Runtime<S> {
         pub fn family_features(family: impl AsRef<str>) -> &[([u8; 4], u16)];
         /// Whether this runtime blends colours in sRGB-encoded space (`true` by default).
         pub fn srgb_blend() -> bool;
+        /// Whether element-local TPDF dithering is enabled on 8-bit render targets (`true` by default).
+        pub fn dither() -> bool;
         /// Requested wide-color drawable depth ([`crate::WideColorDepth::Float16`] by default).
         pub fn wide_color_depth() -> crate::WideColorDepth;
         /// Whether animated raster images drawn in this runtime are currently paused (`false` by
@@ -349,6 +351,9 @@ impl<S: 'static> Runtime<S> {
         /// rt.frame(0.0);
         /// ```
         pub fn set_window_backdrop_supported(backdrop: crate::WindowBackdrop, supported: bool);
+        /// Sets what [`Cx::native_view_under_supported`] reports in headless tests, marking the
+        /// view, its memos, and the next paint dirty when it changes. Defaults to `false`.
+        pub fn set_native_view_under_supported(supported: bool);
         /// Sets what [`Cx::renderer_kind`] reports for headless tests, marking the view and its
         /// memos dirty when it changes. Defaults to [`RendererKind::Gpu`](crate::RendererKind::Gpu).
         ///
@@ -495,6 +500,8 @@ impl<S: 'static> Runtime<S> {
         /// assert!(!rt.srgb_blend());
         /// ```
         pub fn set_srgb_blend(enabled: bool);
+        /// Enables or disables element-local TPDF dithering on 8-bit render targets (`true` by default).
+        pub fn set_dither(enabled: bool);
         /// Switches the requested wide-color drawable depth, matching
         /// [`Tx::set_wide_color_depth`](crate::Tx::set_wide_color_depth).
         pub fn set_wide_color_depth(depth: crate::WideColorDepth);

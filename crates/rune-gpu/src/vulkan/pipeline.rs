@@ -203,6 +203,7 @@ impl Drop for VulkanPipelineCache {
 pub struct RenderPassKey {
     pub color_attachments: Vec<Option<ColorAttachmentKey>>,
     pub depth_stencil: Option<DepthStencilAttachmentKey>,
+    pub fragment_density_map: Option<vk::Format>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -243,8 +244,9 @@ pub(crate) const fn vk_store_op(code: u8) -> vk::AttachmentStoreOp {
     match code { 0 => vk::AttachmentStoreOp::STORE, _ => vk::AttachmentStoreOp::DONT_CARE }
 }
 
-pub(crate) fn get_or_create_render_pass(shared: &VulkanDeviceShared, key: &RenderPassKey) -> Result<vk::RenderPass, VulkanError> {
-    if let Some(&rp) = lock_unpoison(&shared.render_pass_cache).get(key) { return Ok(rp); }
+pub(crate) fn get_or_create_render_pass(shared: &VulkanDeviceShared, cache_key: &(RenderPassKey, u32)) -> Result<vk::RenderPass, VulkanError> {
+    if let Some(&rp) = lock_unpoison(&shared.render_pass_cache).get(cache_key) { return Ok(rp); }
+    let (key, view_mask) = (&cache_key.0, cache_key.1);
     let (mut descriptions, mut color_refs, mut resolve_refs) = (Vec::new(), Vec::new(), Vec::new());
     let mut any_resolve = false;
 
@@ -314,7 +316,7 @@ pub(crate) fn get_or_create_render_pass(shared: &VulkanDeviceShared, key: &Rende
     let mut subpass = vk::SubpassDescription {
         pipeline_bind_point: vk::PipelineBindPoint::GRAPHICS,
         color_attachment_count: color_refs.len() as u32,
-        p_color_attachments: color_refs.as_ptr(),
+        p_color_attachments: if color_refs.is_empty() { core::ptr::null() } else { color_refs.as_ptr() },
         ..Default::default()
     };
     if any_resolve { subpass.p_resolve_attachments = resolve_refs.as_ptr(); }
@@ -324,19 +326,18 @@ pub(crate) fn get_or_create_render_pass(shared: &VulkanDeviceShared, key: &Rende
     let stages = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
         | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
         | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
-    let dep = vk::SubpassDependency {
+    let mut dep = vk::SubpassDependency {
         src_subpass: vk::SUBPASS_EXTERNAL,
         dst_subpass: 0,
         src_stage_mask: stages,
         dst_stage_mask: stages,
-        dst_access_mask: vk::AccessFlags::COLOR_ATTACHMENT_WRITE
-            | vk::AccessFlags::COLOR_ATTACHMENT_READ
-            | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE
-            | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ,
+        dst_access_mask: vk::AccessFlags::COLOR_ATTACHMENT_WRITE | vk::AccessFlags::COLOR_ATTACHMENT_READ
+            | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ,
         ..Default::default()
     };
+    let mut fdm_info = super::exports::density_map::prepare_render_pass(shared, key.fragment_density_map, &mut descriptions, &mut dep)?;
     let deps = [dep];
-    let info = vk::RenderPassCreateInfo {
+    let mut info = vk::RenderPassCreateInfo {
         attachment_count: descriptions.len() as u32,
         p_attachments: descriptions.as_ptr(),
         subpass_count: subpasses.len() as u32,
@@ -345,18 +346,20 @@ pub(crate) fn get_or_create_render_pass(shared: &VulkanDeviceShared, key: &Rende
         p_dependencies: deps.as_ptr(),
         ..Default::default()
     };
-    // SAFETY: all slices referenced by `info` remain live across `vkCreateRenderPass`.
-    let created = unsafe { shared.raw.create_render_pass(&info) }
-        .map_err(|e| VulkanError::from_vk("vkCreateRenderPass", e))?;
+    // SAFETY: `info`, any chained `fdm_info`, and all slices stay live across `vkCreateRenderPass` (`subpass_count == 1`).
+    let created = unsafe {
+        if let Some(ref mut fdm) = fdm_info { vk::push_next(&mut info, fdm); }
+        super::multiview::create_render_pass(&shared.raw, &mut info, view_mask)
+    }?;
 
     let mut cache = lock_unpoison(&shared.render_pass_cache);
-    if let Some(&existing) = cache.get(key) {
+    if let Some(&existing) = cache.get(cache_key) {
         drop(cache);
         // SAFETY: duplicate race winner already inserted; destroy unused pass outside lock.
         unsafe { shared.raw.destroy_render_pass(created) };
         return Ok(existing);
     }
-    cache.insert(key.clone(), created);
+    cache.insert(cache_key.clone(), created);
     Ok(created)
 }
 
@@ -395,7 +398,7 @@ pub struct ComputePipelineDesc<'a> {
 pub(crate) struct VulkanRenderPipelineInner {
     pub(crate) shared: Arc<VulkanDeviceShared>,
     pub(crate) raw: vk::Pipeline,
-    pub(crate) layout: Arc<VulkanPipelineLayout>, pub(crate) required_vertex_slots: u32,
+    pub(crate) layout: Arc<VulkanPipelineLayout>, pub(crate) required_vertex_slots: u32, pub(crate) has_color_targets: bool, pub(crate) view_mask: u32, pub(crate) fragment_density_map: Option<vk::Format>,
     pub(crate) last_used_serial: AtomicU64,
     _live: super::query::VkLive,
 }
@@ -423,15 +426,17 @@ impl VulkanRenderPipeline {
     pub(crate) fn from_modules(
         shared: &Arc<VulkanDeviceShared>,
         desc: &RenderPipelineDesc<'_>,
+        multiview_mask: Option<core::num::NonZeroU32>,
         (vertex_module, vertex_renames): (vk::ShaderModule, &[(String, CString)]),
         fragment: Option<(vk::ShaderModule, &[(String, CString)])>,
+        fragment_density_map: Option<vk::Format>,
     ) -> Result<Self, VulkanError> {
         check_same_device(shared, &desc.layout.shared)?;
+        let (view_mask, _) = super::multiview::validate_mask(multiview_mask, shared.features, shared.limits.max_multiview_view_count)?;
+        if let Some(fmt) = fragment_density_map { super::exports::density_map::validate_format(shared, fmt)?; }
         if let Some(cache) = desc.cache { check_same_device(shared, &cache.shared)?; }
         let caps = super::pipeline_check::RenderPipelineCaps::from_shared(shared);
-        if desc.targets.len() > caps.max_color_attachments as usize {
-            return Err(VulkanError::InvalidArgument("color targets exceed max_color_attachments"));
-        }
+        super::pipeline_check::validate_color_targets(desc.targets, &caps)?;
         super::pipeline_check::validate_primitive_features(&desc.primitive, &caps)?;
         let raster_samples = super::pipeline_check::validate_multisample_count(
             desc.multisample.count,
@@ -505,7 +510,7 @@ impl VulkanRenderPipeline {
         let blend_attachments = build_color_blend_attachments(desc.targets, shared.has_independent_blend)?;
         let color_blend = vk::PipelineColorBlendStateCreateInfo {
             attachment_count: blend_attachments.len() as u32,
-            p_attachments: blend_attachments.as_ptr(),
+            p_attachments: if blend_attachments.is_empty() { core::ptr::null() } else { blend_attachments.as_ptr() },
             ..Default::default()
         };
         let dynamic_states = [
@@ -530,8 +535,9 @@ impl VulkanRenderPipeline {
                 depth_load: 0, depth_store: 0, stencil_load: 0, stencil_store: 0,
                 initial_layout: vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
             }),
+            fragment_density_map,
         };
-        let render_pass = get_or_create_render_pass(shared, &rp_key)?;
+        let render_pass = get_or_create_render_pass(shared, &(rp_key, view_mask))?;
 
         let mut gp_info = vk::GraphicsPipelineCreateInfo {
             stage_count: stages.len() as u32,
@@ -564,7 +570,7 @@ impl VulkanRenderPipeline {
             inner: Arc::new(VulkanRenderPipelineInner {
                 shared: Arc::clone(shared),
                 raw,
-                layout: Arc::clone(desc.layout), required_vertex_slots,
+                layout: Arc::clone(desc.layout), required_vertex_slots, has_color_targets: desc.targets.iter().any(Option::is_some), view_mask, fragment_density_map,
                 last_used_serial: AtomicU64::new(0),
                 _live: super::query::VkLive::new(&shared.counters.render_pipelines),
             }),
@@ -579,7 +585,7 @@ impl VulkanRenderPipeline {
     ) -> Result<Self, VulkanError> {
         let vert_guard = ScopedShaderModule::new(shared, vertex_spv)?;
         let frag_guard = fragment_spv.map(|spv| ScopedShaderModule::new(shared, spv)).transpose()?;
-        let pipeline = Self::from_modules(shared, desc, (vert_guard.module, &vert_guard.renames), frag_guard.as_ref().map(|g| (g.module, g.renames.as_ref())))?;
+        let pipeline = Self::from_modules(shared, desc, None, (vert_guard.module, &vert_guard.renames), frag_guard.as_ref().map(|g| (g.module, g.renames.as_ref())), None)?;
         drop(frag_guard);
         drop(vert_guard);
         Ok(pipeline)

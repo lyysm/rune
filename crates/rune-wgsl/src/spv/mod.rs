@@ -22,7 +22,7 @@ pub(crate) use fn_emit::{emit_io_var, field_binding_is_flat};
 use image::{PrivConstCtx, reject_runtime_array, validate_storage_runtime_array};
 pub(crate) use image::resolve_ast_type;
 pub(crate) use layout::{push_inst, push_inst_parts, push_inst_repeat, push_inst_str};
-pub(crate) use texture::{is_ast_depth_array_2d, is_ast_ms_2d, spv_sampled_scalar};
+pub(crate) use texture::{HandleFlags, ast_handle_flags, spv_sampled_scalar};
 use texture::storage_format_info;
 #[cfg(test)]
 pub(crate) use matrix::{
@@ -40,6 +40,8 @@ mod soundness_tests;
 #[cfg(test)]
 #[path = "spv_stream_fast_tests.rs"]
 mod spv_stream_fast_tests;
+#[cfg(test)]
+mod texture_ext_tests;
 #[cfg(test)]
 mod texture_tests;
 #[cfg(test)]
@@ -185,6 +187,7 @@ pub(crate) const CAP_STORAGE_IMAGE_EXTENDED_FORMATS: u32 = 49;
 pub(crate) const CAP_DERIVATIVE_CONTROL: u32 = 51;
 pub(crate) const CAP_STORAGE_IMAGE_READ_WITHOUT_FORMAT: u32 = 55;
 pub(crate) const CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT: u32 = 56;
+pub(crate) const CAP_MULTI_VIEW: u32 = 4439;
 
 const F16_BLOCK_ERR: &str =
     "SPIR-V: f16 in uniform/storage/immediate blocks requires 16-bit storage capability";
@@ -203,6 +206,7 @@ pub(crate) const BI_GLOBAL_INVOCATION_ID: u32 = 28;
 pub(crate) const BI_LOCAL_INVOCATION_INDEX: u32 = 29;
 pub(crate) const BI_VERTEX_INDEX: u32 = 42;
 pub(crate) const BI_INSTANCE_INDEX: u32 = 43;
+pub(crate) const BI_VIEW_INDEX: u32 = 4440;
 
 /// Options controlling WGSL -> SPIR-V 1.3 binary emission.
 #[derive(Clone, Debug, Default)]
@@ -268,8 +272,10 @@ pub(crate) enum SpvType {
     WrapBlock { elem: Box<SpvType>, non_writable: bool, uniform: bool },
     Image2dSampled(Scalar, bool),
     Image2dArraySampled(Scalar),
+    Image3dSampled(Scalar),
+    ImageCubeSampled(Scalar),
     Image2dDepth { arrayed: bool, ms: bool },
-    Image2dStorage(Scalar, u32),
+    ImageStorage { scalar: Scalar, fmt: u32, dim: u32, arrayed: bool },
     Sampler,
     SampledImage(Box<SpvType>),
     Ptr(u32, Box<SpvType>),
@@ -289,8 +295,7 @@ pub(crate) struct GlobalHandle {
     pub(crate) ty: Type,
     /// True when the backing SPIR-V variable is a single-member wrapper block struct.
     pub(crate) wrapped_block: bool,
-    pub(crate) arrayed: bool,
-    pub(crate) ms: bool,
+    pub(crate) flags: HandleFlags,
 }
 
 #[derive(Clone, Debug)]
@@ -315,6 +320,7 @@ pub(crate) struct SpvBuilder<'a> {
     next_id: u32,
     pub(crate) glsl_ext_id: u32,
     pub(crate) need_sample_rate_shading: bool,
+    pub(crate) need_multi_view: bool,
     pub(crate) need_image_query: bool,
     pub(crate) need_derivative_control: bool,
     pub(crate) need_storage_ext_formats: bool,
@@ -348,6 +354,7 @@ impl<'a> SpvBuilder<'a> {
             next_id: 2, // id 1 reserved for GLSL.std.450 OpExtInstImport
             glsl_ext_id: 1,
             need_sample_rate_shading: false,
+            need_multi_view: false,
             need_image_query: false,
             need_derivative_control: false,
             need_storage_ext_formats: false,
@@ -443,10 +450,12 @@ impl<'a> SpvBuilder<'a> {
             }
             Type::Texture2d(s) => SpvType::Image2dSampled(spv_sampled_scalar(*s), false),
             Type::Texture2dArray(s) => SpvType::Image2dArraySampled(spv_sampled_scalar(*s)),
+            Type::Texture3d(s) => SpvType::Image3dSampled(spv_sampled_scalar(*s)),
+            Type::TextureCube(s) => SpvType::ImageCubeSampled(spv_sampled_scalar(*s)),
             Type::TextureDepth2d => SpvType::Image2dDepth { arrayed: false, ms: false },
             Type::TextureStorage2d { format, .. } => {
-                let (scalar, spv_fmt, _) = storage_format_info(format)?;
-                SpvType::Image2dStorage(scalar, spv_fmt)
+                let (scalar, fmt, _) = storage_format_info(format)?;
+                SpvType::ImageStorage { scalar, fmt, dim: 1, arrayed: false }
             }
             Type::Sampler | Type::SamplerComparison => SpvType::Sampler,
             other => {
@@ -531,10 +540,12 @@ impl<'a> SpvBuilder<'a> {
             SpvType::WrapBlock { elem, non_writable, uniform } => {
                 self.intern_wrap_block(elem, *non_writable, *uniform)?
             }
-            SpvType::Image2dSampled(s, ms) => self.intern_image_2d(*s, false, false, *ms)?,
-            SpvType::Image2dArraySampled(s) => self.intern_image_2d(*s, false, true, false)?,
-            SpvType::Image2dDepth { arrayed, ms } => self.intern_image_2d(Scalar::F32, true, *arrayed, *ms)?,
-            SpvType::Image2dStorage(s, fmt) => self.intern_storage_image_2d(*s, *fmt)?,
+            SpvType::Image2dSampled(s, ms) => self.intern_image(*s, 1, false, false, *ms)?,
+            SpvType::Image2dArraySampled(s) => self.intern_image(*s, 1, false, true, false)?,
+            SpvType::Image3dSampled(s) => self.intern_image(*s, 2, false, false, false)?,
+            SpvType::ImageCubeSampled(s) => self.intern_image(*s, 3, false, false, false)?,
+            SpvType::Image2dDepth { arrayed, ms } => self.intern_image(Scalar::F32, 1, true, *arrayed, *ms)?,
+            SpvType::ImageStorage { scalar, fmt, dim, arrayed } => self.intern_storage_image(*scalar, *fmt, *dim, *arrayed)?,
             SpvType::Sampler => {
                 let id = self.alloc_id();
                 push_inst(&mut self.types_consts, OP_TYPE_SAMPLER, &[id]);
@@ -623,7 +634,7 @@ impl<'a> SpvBuilder<'a> {
         let mut priv_consts = PrivConstCtx::default();
         for g in module.globals() {
             if self.reachable_globals.as_ref().is_some_and(|rg| !rg.contains(g.name.as_str())) { continue; }
-            let (mut decorate_non_writable, mut arrayed, mut ms) = (false, false, false);
+            let (mut decorate_non_writable, mut flags) = (false, HandleFlags::default());
             let mut init_id = None;
             let (sc, block_ty, wrapped) = match g.space {
                 AddressSpace::Uniform => {
@@ -683,8 +694,8 @@ impl<'a> SpvBuilder<'a> {
                             }
                         }
                     }
-                    (arrayed, ms) = (self.global_is_depth_array_2d(&g.name), self.global_is_ms_2d(&g.name));
-                    let inner = self.handle_spv_type(&g.ty, arrayed, ms)?;
+                    flags = self.global_handle_flags(&g.name);
+                    let inner = self.handle_spv_type(&g.ty, flags)?;
                     (SC_UNIFORM_CONSTANT, inner, false)
                 }
                 AddressSpace::Private => {
@@ -736,7 +747,7 @@ impl<'a> SpvBuilder<'a> {
             }
             self.globals.insert(
                 g.name.clone(),
-                GlobalHandle { var_id, storage_class: sc, ty: g.ty.clone(), wrapped_block: wrapped, arrayed, ms },
+                GlobalHandle { var_id, storage_class: sc, ty: g.ty.clone(), wrapped_block: wrapped, flags },
             );
         }
 
@@ -777,6 +788,7 @@ impl<'a> SpvBuilder<'a> {
         if self.need_derivative_control { push_inst(&mut out, OP_CAPABILITY, &[CAP_DERIVATIVE_CONTROL]); }
         if self.need_storage_read_without_fmt { push_inst(&mut out, OP_CAPABILITY, &[CAP_STORAGE_IMAGE_READ_WITHOUT_FORMAT]); }
         if self.need_storage_write_without_fmt { push_inst(&mut out, OP_CAPABILITY, &[CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT]); }
+        if self.need_multi_view { push_inst(&mut out, OP_CAPABILITY, &[CAP_MULTI_VIEW]); }
         self.emit_f16_capabilities(&mut out);
         // GLSL.std.450 import
         push_inst_str(&mut out, OP_EXT_INST_IMPORT, &[self.glsl_ext_id], "GLSL.std.450", &[]);

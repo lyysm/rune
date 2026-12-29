@@ -194,21 +194,20 @@ impl RuneView {
     pub(crate) fn discard_marked_text(&self) -> bool {
         *self.ivars().ime_clauses.borrow_mut() = None;
         self.ivars().ime_replacement.set(None);
-        *self.ivars().ime_document.borrow_mut() = None;
         self.ivars().marked_origin.set(None);
         self.ivars().marked_selection.set(NSRange::new(0, 0));
         if !self.ime_has_marked_text() {
             return false;
         }
-        let discarded = if let Some(ctx) = self.existing_input_context() {
+        // Clear marked text before notifying AppKit so a re-entrant `unmarkText` cannot commit it.
+        self.clear_marked_text_state();
+        self.with_ime(MacosIme::discard_marked_text);
+        if let Some(ctx) = self.existing_input_context() {
             ctx.discard_marked_text();
             true
         } else {
             false
-        };
-        self.clear_marked_text_state();
-        let _ = self.with_ime(MacosIme::unmark_text);
-        discarded
+        }
     }
 
     fn resolve_ime_replacement(&self, replacement_range: NSRange) -> Option<Range<usize>> {
@@ -228,6 +227,11 @@ impl RuneView {
         }
     }
 
+    fn emit_direct_commit(&self, text: String, replacement: Option<Range<usize>>) {
+        if replacement.is_some() { self.ivars().ime_replacement.set(replacement); }
+        self.queue_event(WindowEvent::Ime(Ime::Commit(text)));
+    }
+
     pub(crate) fn ime_selected_range(&self) -> NSRange {
         compute_selected_range(
             self.ivars().marked_text.borrow().length(),
@@ -244,8 +248,6 @@ impl RuneView {
         selected_range: NSRange,
         replacement_range: NSRange,
     ) {
-        self.record_ime_replacement(replacement_range);
-
         let (marked_text, ns_string) =
             if let Some(attr) = down_ref::<NSAttributedString>(string, class!(NSAttributedString)) {
                 let text = attr.string();
@@ -263,11 +265,15 @@ impl RuneView {
                 return;
             };
 
-        let existing_origin = self.ime_has_marked_text().then(|| self.ivars().marked_origin.get()).flatten();
         let marked_len = marked_text.length();
-        *self.ivars().marked_text.borrow_mut() = marked_text;
-
         let has_marked = marked_len > 0;
+        let pending = has_marked.then(|| {
+            self.ivars().active_key_down.borrow_mut().last_mut().and_then(ActiveDirectKeyDown::take_commit_for_preedit)
+        }).flatten();
+        if let Some((commit, rep)) = pending { self.emit_direct_commit(commit, rep); }
+        self.record_ime_replacement(replacement_range);
+        let existing_origin = self.ime_has_marked_text().then(|| self.ivars().marked_origin.get()).flatten();
+        *self.ivars().marked_text.borrow_mut() = marked_text;
         if has_marked {
             let origin = compute_marked_origin(existing_origin, replacement_range, self.ivars().ime_document.borrow().as_ref());
             let sel_loc = selected_range.location.min(marked_len);
@@ -314,15 +320,23 @@ impl RuneView {
     }
 
     pub(crate) fn ime_unmark_text(&self) {
+        let marked = {
+            let text = self.ivars().marked_text.borrow();
+            if text.length() > 0 { text.string().to_string_utf8() } else { String::new() }
+        };
         self.clear_marked_text_state();
         *self.ivars().ime_clauses.borrow_mut() = None;
-        self.ivars().ime_replacement.set(None);
-        *self.ivars().ime_document.borrow_mut() = None;
+        let action = self.with_ime(|ime| ime.unmark_text(&marked));
+        if action != UnmarkTextAction::Commit {
+            self.ivars().ime_replacement.set(None);
+        }
         if let Some(ctx) = self.existing_input_context() {
             ctx.discard_marked_text();
         }
         self.queue_event(WindowEvent::Ime(Ime::Preedit(String::new(), None)));
-        let _ = self.with_ime(MacosIme::unmark_text);
+        if action == UnmarkTextAction::Commit {
+            self.queue_event(WindowEvent::Ime(Ime::Commit(marked)));
+        }
     }
 
     pub(crate) fn ime_valid_attributes(&self) -> Retained<NSArray> {
@@ -562,6 +576,7 @@ impl RuneView {
                         device_id: DEVICE_ID,
                         event: key_event,
                         is_synthetic: false,
+                        time: super::gestures::event_time(&event),
                     },
                     KeyEventMetadata {
                         key_commands,
@@ -583,6 +598,7 @@ impl RuneView {
                     device_id: DEVICE_ID,
                     event: key_event,
                     is_synthetic: false,
+                    time: super::gestures::event_time(&event),
                 },
                 KeyEventMetadata {
                     key_commands,
@@ -591,6 +607,8 @@ impl RuneView {
                     dead_key_preedit: None,
                 },
             );
+        } else if let Some(text) = direct_commit {
+            self.emit_direct_commit(text, direct_commit_replacement.flatten());
         }
     }
 
@@ -602,6 +620,7 @@ impl RuneView {
                 device_id: DEVICE_ID,
                 event: create_key_event(&event, false, false),
                 is_synthetic: false,
+                time: super::gestures::event_time(&event),
             });
         }
     }

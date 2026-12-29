@@ -506,6 +506,7 @@ fn packed_memo_digest_changes_for_every_field_and_defers_view_doc_hash() {
     flip("tasks_read_only", |m| m.tasks_read_only = !m.tasks_read_only);
     flip("link_menu", |m| m.link_menu = !m.link_menu);
     flip("selectable", |m| m.selectable = !m.selectable);
+    flip("drag_selection", |m| m.drag_selection = !m.drag_selection);
     flip("scroll_wide", |m| m.scroll_wide = !m.scroll_wide);
     flip("wrap_code", |m| m.wrap_code = !m.wrap_code);
     flip("wrap_anywhere", |m| m.wrap_anywhere = !m.wrap_anywhere);
@@ -550,7 +551,7 @@ fn packed_memo_digest_changes_for_every_field_and_defers_view_doc_hash() {
     push("doc_id.settled", digest_of(&base_md, &style, 5, src_d, false, None, Some(7), true, 0));
     push("doc_id.settled.2", digest_of(&base_md, &style, 5, src_d, false, None, Some(8), true, 0));
     flip("block_keys", |m| m.block_keys.push((0, String::from("b0"))));
-    flip("highlights", |m| m.highlights.push((vec![0..2], Highlight::new())));
+    flip("highlights", |m| m.highlights = std::iter::once((vec![0..2], Highlight::new())).collect());
     flip("reveal_lines.0", |m| m.reveal_lines = Some(0.0));
     flip("reveal_lines.3", |m| m.reveal_lines = Some(3.0));
     flip("code_frame.1", |m| {
@@ -568,6 +569,18 @@ fn packed_memo_digest_changes_for_every_field_and_defers_view_doc_hash() {
     flip("code_wrap", |m| {
         m.code_wrap = Some(Rc::new(|_, _| false));
         m.code_wrap_key = Some(1);
+    });
+    flip("alert_title.1", |m| {
+        m.alert_title = Some(AlertTitleWire { run: Rc::new(|e, _| e), type_id: TypeId::of::<u8>() });
+        m.alert_title_key = Some(1);
+    });
+    flip("alert_title.2", |m| {
+        m.alert_title = Some(AlertTitleWire { run: Rc::new(|e, _| e), type_id: TypeId::of::<u8>() });
+        m.alert_title_key = Some(2);
+    });
+    flip("alert_title.type", |m| {
+        m.alert_title = Some(AlertTitleWire { run: Rc::new(|e, _| e), type_id: TypeId::of::<u16>() });
+        m.alert_title_key = Some(1);
     });
     flip("on_link", |m| {
         m.on_link = Some(LinkWire { wire: Rc::new(|e| e), type_id: TypeId::of::<u8>(), captures: false });

@@ -117,6 +117,24 @@ impl RuntimeCore {
             || self.scroll_tell_pending() || self.commit.retained.has_pending_live()
     }
 
+    /// Whether uncommitted app-state mutations or pending retained-region invalidations may have
+    /// made the committed view's `on_edit` accessors out of date.
+    ///
+    /// Unlike [`Self::committed_view_stale`], this stays `false` after a pure out-of-frame
+    /// responder edit (`perform_edit_action` without app callbacks) so callers such as UIKit
+    /// `selectAll:` can immediately query `can_perform_edit_action` before the next frame.
+    #[inline]
+    #[doc(hidden)] pub fn focused_edit_state_stale(&self) -> bool {
+        self.commit.state_dirty || self.commit.retained.has_pending_live()
+    }
+
+    /// Whether the committed view is out of date due to a pending rebuild, uncommitted app-state
+    /// mutation, or pending retained-region invalidation.
+    #[inline]
+    #[doc(hidden)] pub fn committed_view_stale(&self) -> bool {
+        self.commit.dirty || self.focused_edit_state_stale()
+    }
+
     /// The last frame no longer shows the window: state, its size or queued input changed since.
     #[doc(hidden)] pub fn stale(&self) -> bool {
         self.needs_commit()
@@ -199,6 +217,9 @@ impl RuntimeCore {
     #[doc(hidden)] pub fn layer_drop_shadows(&self) -> &[crate::render::LayerDropShadowDraw] {
         self.paint.layer_drop_shadows()
     }
+    #[doc(hidden)] pub fn layer_render_effects(&self) -> &[crate::render::LayerRenderEffectDraw] {
+        self.paint.layer_render_effects()
+    }
     #[doc(hidden)] pub fn backdrop_filters(&self) -> &[crate::render::BackdropFilterDraw] {
         self.paint.backdrop_filters()
     }
@@ -213,6 +234,15 @@ impl RuntimeCore {
     /// Marks app state changed outside a handler (the next frame re-runs the view).
     pub fn invalidate(&mut self) {
         self.commit.dirty = true; self.commit.note_state_mutated();
+    }
+
+    /// Drops cached memo subtrees and marks the view and layout dirty after an in-place hot swap
+    /// (such as a reloaded `wasm32` split chunk) so the next frame rebuilds with the new code.
+    #[doc(hidden)] pub fn invalidate_after_hot_swap(&mut self) {
+        self.commit.clear_memo(&mut self.tree, &mut self.scene);
+        self.commit.layout.mark_all_dirty();
+        self.commit.relayout = true;
+        self.invalidate();
     }
 
     /// Enables recording `Tracked` and `Selector` reads during each committing root `view()`

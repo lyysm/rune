@@ -90,9 +90,9 @@ fn same_text_extra(a: &crate::cold::Cold<crate::el::TextExtra>, b: &crate::cold:
         hanging_indent, line_layouts, middle_truncate, middle_truncate_options, ellipsis, ellipsis_el, strikes, double_strikes,
         double_underlines, overlines, text_decorations, span_boxes, case_ranges, concealed, replacements,
         source_uncopied, a11y_replacements, source_a11y_replacements,
-        font_features, line_height_mode, word_break, text_wrap, text_box_trim, text_box_edge, word_spacing, font_width, font_synthesis, text_columns, inline_boxes, inline_anchors, trailing_last_line, line_widgets,
+        font_features, line_height_mode, word_break, wrap_trailing_spaces, text_wrap, text_box_trim, text_box_edge, word_spacing, font_width, font_synthesis, text_columns, inline_boxes, inline_anchors, trailing_last_line, line_widgets,
         line_fills, blocks, soft_breaks, pills, pill_colors, rich_style,
-        text_stroke, text_shadows, code_block_style, text_gradient, text_path, copy_edit, grid_cell_extras,
+        text_stroke, text_shadows, text_stroke_ranges, text_shadow_ranges, code_block_style, text_gradient, text_path, copy_edit, grid_cell_extras,
     } = &**b;
     // LiveText and run-measured cells never preserve epochs across rebuilds.
     opt_box_eq(&a.source, source)
@@ -138,6 +138,7 @@ fn same_text_extra(a: &crate::cold::Cold<crate::el::TextExtra>, b: &crate::cold:
         && a.font_features == *font_features
         && a.line_height_mode == *line_height_mode
         && a.word_break == *word_break
+        && a.wrap_trailing_spaces == *wrap_trailing_spaces
         && a.text_wrap == *text_wrap
         && a.text_box_trim == *text_box_trim
         && a.text_box_edge == *text_box_edge
@@ -158,6 +159,8 @@ fn same_text_extra(a: &crate::cold::Cold<crate::el::TextExtra>, b: &crate::cold:
         && a.rich_style == *rich_style
         && a.text_stroke == *text_stroke
         && a.text_shadows == *text_shadows
+        && a.text_stroke_ranges == *text_stroke_ranges
+        && a.text_shadow_ranges == *text_shadow_ranges
         && a.code_block_style == *code_block_style
         && opt_box_eq(&a.text_gradient, text_gradient)
         && match (&a.text_path, text_path) {

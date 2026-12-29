@@ -46,8 +46,6 @@ mod first_frame;
 #[doc(hidden)] pub mod recovery;
 #[doc(hidden)] pub mod surface;
 
-
-
 #[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)] pub use gpu::{DcompHandoverPlan, dcomp_handover_plan};
 #[cfg(any(test, feature = "test-hooks"))]
@@ -164,10 +162,12 @@ impl Host {
         // While still hidden and after CustomFrame/menu bar adjusted the non-client height, so both GPU
         // and CPU-first windows appear centred on their first frame with no jump.
         #[cfg(target_os = "windows")]
-        if center_on_create {
-            let (min, _) = self.options.size_limits(self.geometry.min_size);
-            crate::platform::win32::apply_window_frame(&window, None, None, min, true, self.resize_anchor, self.aspect_ratio);
-        }
+        let (handover_placed, focus) = if crate::platform::win32::handover::apply_incoming_placement(&window) {
+            (true, false)
+        } else {
+            if center_on_create { let (min, _) = self.options.size_limits(self.geometry.min_size); crate::platform::win32::apply_window_frame(&window, None, None, min, true, self.resize_anchor, self.aspect_ratio); }
+            (false, focus)
+        };
         crate::marks::mark("window.frame_installed");
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
         if !cfg!(feature = "cpu-boot") && !self.is_terminal_gpu_policy() {
@@ -187,14 +187,10 @@ impl Host {
         if visible && !cpu_first && cfg!(feature = "dx12-backend") {
             // Unfocused (`App::open_inactive` or `WindowsWindowOptions::no_activate`), it never activates.
             let until = crate::time::now() + win::READY_FALLBACK;
-            if open_as.full_screens() { cloak.hold_fullscreen(&window, until, focus); } else if self.recreating_for_transparency { cloak.hold_without_transitions(&window, until, focus); } else { cloak.hold(&window, until, focus); }
-            window.set_visible(true);
-            chrome::open_as_on(&window, open_as, self.reopen.full_screen_display.as_ref().and_then(|t| crate::overlay::monitor_at(event_loop, t, None)));
-            if open_as != crate::windows::OpenAs::Normal {
-                crate::platform::win32::apply_window_styles(&window, &self.windows_window);
-            } else {
-                crate::platform::win32::apply_window_skip_taskbar(&window, &self.windows_window);
-            }
+            if open_as.full_screens() && !handover_placed { cloak.hold_fullscreen(&window, until, focus); } else if self.recreating_for_transparency || handover_placed { cloak.hold_without_transitions(&window, until, focus); } else { cloak.hold(&window, until, focus); }
+            if !crate::platform::win32::handover::show_incoming_underneath(&window) { window.set_visible(true); }
+            if !handover_placed { chrome::open_as_on(&window, open_as, self.reopen.full_screen_display.as_ref().and_then(|t| crate::overlay::monitor_at(event_loop, t, None))); }
+            if open_as != crate::windows::OpenAs::Normal && !handover_placed { crate::platform::win32::apply_window_styles(&window, &self.windows_window); } else { crate::platform::win32::apply_window_skip_taskbar(&window, &self.windows_window); }
         }
         crate::marks::mark("window.framed");
         // On Windows, with no screen reader running, UI Automation's adapter (~7,500 us) waits for
@@ -278,7 +274,7 @@ impl Host {
                 window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(self.reopen.full_screen_display.as_ref().and_then(|t| crate::overlay::monitor_at(event_loop, t, None)))));
             }
             if visible {
-                crate::platform::macos::order_front(&window, focus);
+                crate::platform::macos::transient::order_front_initial(&window, &self.native_handle, self.transient.parent.as_ref(), focus);
             }
             if open_as.maximizes() && !maximize_first {
                 window.set_maximized(true);
@@ -349,7 +345,7 @@ impl Host {
             (None, None)
         };
         #[cfg(not(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
-        let transient_outcome = self.transient.parent.as_ref().map(|_| crate::TransientOutcome::Unsupported);
+        let transient_outcome = plan::resolve_non_unix_transient(&window, &self.native_handle, self.transient.parent.as_ref());
         self.native_handle.set_transient_outcome(transient_outcome);
         #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
         if !self.wayland
@@ -407,7 +403,7 @@ impl Host {
             }
         }
         #[cfg(target_os = "linux")]
-        let (window, mut a11y, mut wayland_transient) = if cfg!(feature = "cpu-boot") && crate::window::CpuFirst::linux_can_open_on_cpu(visible, self.wayland) && !self.is_terminal_gpu_policy() && crate::window::linux::cpu_frame::opens_on_cpu(self) {
+        let (window, mut a11y, mut wayland_transient) = if cfg!(feature = "cpu-boot") && crate::window::CpuFirst::linux_can_open_on_cpu(visible || self.first_present.is_held(), self.wayland) && !self.is_terminal_gpu_policy() && crate::window::linux::cpu_frame::opens_on_cpu(self) {
             match self.open_on_cpu(event_loop, window, a11y, wayland_transient, crate::window::linux::cpu_frame::CpuOpen { built, visible, own_frame, forced_native_frame }) {
                 Ok(()) => {
                     #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")), feature = "x11"))]
@@ -613,12 +609,14 @@ impl Host {
             attention: Default::default(),
             background_color: Default::default(),
             panel,
+            transient_parent: self.native_handle.transient_parent_weak(),
             materials,
             native_views,
             dot_cycles,
             carets,
-            help: Default::default(),
-            cursor_sync: Default::default(),
+            momentum_pace: Default::default(),
+            help: Default::default(), cursor_sync: Default::default(),
+            same_app_blur: crate::platform::macos::app_active::SameAppBlur::new(self.wake.clone()),
             full_screen,
             edr_observer: None,
             fn_key,

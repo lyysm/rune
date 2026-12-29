@@ -44,20 +44,32 @@ pub struct VulkanQueueWait {
     pub stage_mask: vk::PipelineStageFlags,
 }
 
-#[derive(Clone)]
 pub struct VulkanQueue {
     pub(crate) shared: Arc<VulkanDeviceShared>,
     pending_writes: Option<Arc<PendingWrites>>,
 }
 
+impl Clone for VulkanQueue {
+    fn clone(&self) -> Self {
+        self.shared.sync.handles.inc_queue();
+        Self { shared: Arc::clone(&self.shared), pending_writes: self.pending_writes.clone() }
+    }
+}
+
 impl Drop for VulkanQueue {
-    fn drop(&mut self) { pending_writes::drop_queue_pending(&self.shared, &mut self.pending_writes); }
+    fn drop(&mut self) {
+        pending_writes::drop_queue_pending(&self.shared, &mut self.pending_writes);
+        if self.shared.sync.handles.dec_queue() {
+            self.shared.sync.drain_pending_callbacks(&self.shared);
+        }
+    }
 }
 
 impl VulkanQueue {
     pub(crate) fn new(shared: Arc<VulkanDeviceShared>) -> Self {
         super::trim::register_device(&shared);
         let pending_writes = Some(shared.pending_writes.attach());
+        shared.sync.handles.inc_queue();
         Self { shared, pending_writes }
     }
 
@@ -109,6 +121,9 @@ impl VulkanQueue {
 
     /// Atomically submits `command_buffers` with cross-device validation (P0-5), mapped-buffer
     /// rejection (P0-2), submission-ordered layout fixups (P1-1), and cycle-free retirement (P1-4).
+    ///
+    /// After releasing `submit_lock`, opportunistically reclaims earlier GPU-completed work without
+    /// waiting or running queued callbacks; callbacks (and batches behind them) run on `poll`/wait.
     pub fn submit(&self, mut cbs: Vec<VulkanCommandBuffer>) -> Result<u64, VulkanError> {
         let (res, callbacks) = self.submit_inner(&mut cbs, &mut [], false);
         drop(cbs);
@@ -396,10 +411,15 @@ fn submit_shared_with_sync(
             if pending_reserved != 0 && serial > pending_reserved {
                 shared.pending_writes.record_remap(pending_reserved, serial, shared.sync.last_completed_serial());
             }
-            shared.sync.commit_submit(signal, retained.into_vec());
+            let had_prior = shared.sync.commit_submit(signal, retained.into_vec());
             drop((pending_guard, submit_guard));
             // Drop all scratch/resource containers strictly outside `submit_lock` and pool locks.
             drop((extra_slabs, deferred_encoders, preambles, pending_cb, pending_enc, discarded_pending, pending_work_done, init_cb, init_encoder, pending_inits));
+            // Reclaim earlier finished submissions without waiting or running user callbacks so
+            // surface-less callers (such as OpenXR or off-screen loops) do not retain old frames.
+            if had_prior {
+                shared.sync.try_reap_after_submit(shared, serial.saturating_sub(1));
+            }
             (Ok(Some(serial)), immediate_fail_maps)
         }
         Err(err) => {
@@ -437,9 +457,11 @@ fn push_raw_cb(
     take_pool: bool,
 ) {
     if let Some(pre) = preamble {
+        raw_cbs.extend_from_slice(&pre.uses.prefix_cbs);
         raw_cbs.push(pre.raw);
         if let Some(pool) = pre.pool.take() { retained.push(RetainedObject::CommandPool(pool)); }
     }
+    raw_cbs.extend_from_slice(&cb.uses.prefix_cbs);
     raw_cbs.push(cb.raw);
     extra_slabs.extend(cb.uses.upload_slabs.iter().cloned());
     if take_pool { if let Some(pool) = cb.pool.take() { retained.push(RetainedObject::CommandPool(pool)); } }

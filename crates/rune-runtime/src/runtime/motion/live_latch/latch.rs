@@ -32,6 +32,7 @@ fn is_plain_single(spec: &TextSpec) -> bool {
         && spec.cold.mono_tab_columns == crate::text::DEFAULT_MONO_TAB_COLUMNS
         && spec.cold.line_height_mode == crate::text::LineHeightMode::Relative
         && spec.cold.word_break == crate::text::WordBreak::Normal
+        && !spec.cold.wrap_trailing_spaces
         && spec.cold.text_box_trim == crate::text::TextBoxTrim::None
         && spec.cold.word_spacing == 0.0
         && spec.cold.font_width == crate::text::FontWidth::NORMAL
@@ -348,7 +349,10 @@ impl timer_wake::FrameState {
                     }
                 }
             }
-            if let Some(c) = want_collapse { node.set_collapsing(c); }
+            if let Some(c) = want_collapse && node.collapsing() != c {
+                node.set_collapsing(c);
+                bump_epoch = true;
+            }
             if bump_epoch { node.epoch = crate::runtime::paint::state::next_epoch(); }
         }
         if text_changed { self.live_text_gen = self.live_text_gen.wrapping_add(1); }

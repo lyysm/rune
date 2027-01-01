@@ -17,7 +17,7 @@ use crate::shape::{Op, Shape};
             shape.view_box.is_none()
                 || !match shape.gradient(*gradient).kind() {
                     crate::shape::GradientKind::LinearAngle { .. } => true,
-                    crate::shape::GradientKind::Radial { rotation, .. } => rotation.abs() <= 1e-6,
+                    crate::shape::GradientKind::Radial { rotation, .. } => rotation.abs() <= 1e-6 && shape.gradient(*gradient).focal().is_none(),
                     _ => false,
                 }
         }
@@ -40,7 +40,12 @@ use crate::shape::{Op, Shape};
         Op::FillDiagram { .. }
         | Op::FillGradient { .. }
         | Op::FillCompoundGradient { .. }
-        | Op::FillAreaGradient { .. } => true,
+        | Op::FillAreaGradient { .. }
+        | Op::BeginGroup { .. }
+        | Op::BeginLayer { .. }
+        | Op::FillLayer { .. }
+        | Op::EndGroup
+        | Op::Image(..) => true,
     })
 }
 

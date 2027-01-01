@@ -76,6 +76,8 @@ mod keep;
 #[doc(hidden)] pub mod key;
 #[doc(hidden)] pub mod reads;
 mod region;
+#[cfg(all(test, debug_assertions))]
+mod region_tests;
 pub mod retained;
 #[doc(hidden)] pub mod retention;
 #[cfg(test)]
@@ -118,10 +120,10 @@ use reads::Seen;
     &retention::MEMO_COLD_GAUGE
 }
 
-#[cfg(any(test, feature = "test-helpers"))]
-/// Whether the innermost active memo scope is running a debug stale-`region` verification pass.
+/// Whether the innermost active memo scope is running a debug stale-memo or `region` verification pass.
+#[inline]
 #[doc(hidden)] pub fn is_verifying() -> bool {
-    SCOPES.with_borrow(|scopes| scopes.last().is_some_and(|s| s.verifying))
+    cfg!(debug_assertions) && SCOPES.with_borrow(|scopes| scopes.last().is_some_and(|s| s.verifying))
 }
 
 #[cfg(debug_assertions)]

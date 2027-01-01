@@ -87,6 +87,10 @@ impl Host {
         {
             return false;
         }
+        #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+        if winit::platform::stylus::current_stylus_telemetry().is_some() {
+            return false;
+        }
         true
     }
 
@@ -129,7 +133,12 @@ impl Host {
     }
 
     fn on_cursor_moved_inner(&mut self, position: winit::dpi::PhysicalPosition<f64>, verified_mouse: bool) {
-        let Some(l) = self.win.as_mut() else { return };
+        if self.win.is_none() { return; }
+        let saved_pose = self.enter_stall_hit_pose();
+        let Some(l) = self.win.as_mut() else {
+            if let Some(saved) = saved_pose { self.app.rt_mut().restore_temp_spatial_pose(saved); }
+            return;
+        };
         let app = &mut *self.app;
         let scale = l.window.scale_factor() as f32;
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
@@ -143,7 +152,16 @@ impl Host {
         } else {
             crate::platform::win32::touch_input::current_promoted_telemetry()
         });
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+        let prev_telemetry = app.rt_mut().replace_pointer_telemetry(if verified_mouse {
+            None
+        } else {
+            crate::platform::wayland::pointer::current_stylus_telemetry()
+        });
+        #[cfg(not(any(
+            target_os = "windows",
+            all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")),
+        )))]
         let _ = verified_mouse;
         let (redraw, drag_out) = cursor_moved_physical_core(
             app,
@@ -152,7 +170,13 @@ impl Host {
             position.x,
             position.y,
         );
-        #[cfg(target_os = "windows")]
+        if let Some(saved) = saved_pose {
+            app.rt_mut().restore_temp_spatial_pose(saved);
+        }
+        #[cfg(any(
+            target_os = "windows",
+            all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")),
+        ))]
         let _ = app.rt_mut().replace_pointer_telemetry(prev_telemetry);
         // Deferred mouse drags on Linux cross the drag threshold during motion while the
         // original press serial is still current on Wayland.
@@ -246,7 +270,12 @@ impl Host {
     }
 
     #[doc(hidden)] pub fn on_touch(&mut self, touch: winit::event::Touch, event_loop: &ActiveEventLoop) {
-        let Some(l) = self.win.as_mut() else { return };
+        if self.win.is_none() { return; }
+        let saved_pose = self.enter_stall_hit_pose();
+        let Some(l) = self.win.as_mut() else {
+            if let Some(saved) = saved_pose { self.app.rt_mut().restore_temp_spatial_pose(saved); }
+            return;
+        };
         let app = &mut *self.app;
         let scale = l.window.scale_factor() as f32;
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
@@ -272,6 +301,7 @@ impl Host {
             && app.rt().owns_active_app_drag()
             && crate::platform::wayland::drop::owns_active_app_drag(&l.window)
         {
+            if let Some(saved) = saved_pose { app.rt_mut().restore_temp_spatial_pose(saved); }
             app.rt_mut().cancel_pointer_keep_app_drag();
             if !(is_edge && self.dispatch_immediate_pointer(event_loop)) {
                 self.reset_frame_hold();
@@ -280,6 +310,9 @@ impl Host {
             return;
         }
         app.touch(&touch);
+        if let Some(saved) = saved_pose {
+            app.rt_mut().restore_temp_spatial_pose(saved);
+        }
         let mut os_grab = false;
         if let Some(action) = app.rt_mut().take_titlebar_action()
             && l.run_titlebar_action(app.rt_mut(), action)
@@ -339,7 +372,12 @@ impl Host {
         if state == ElementState::Pressed {
             self.stop_draining_momentum_pace();
         }
-        let Some(l) = self.win.as_mut() else { return };
+        if self.win.is_none() { return; }
+        let mut saved_pose = self.enter_stall_hit_pose();
+        let Some(l) = self.win.as_mut() else {
+            if let Some(saved) = saved_pose { self.app.rt_mut().restore_temp_spatial_pose(saved); }
+            return;
+        };
         let app = &mut *self.app;
         drain_wayland_serial(self.wayland, &l.window);
         let pressed = state == ElementState::Pressed;
@@ -352,6 +390,10 @@ impl Host {
         #[cfg(target_os = "windows")]
         let prev_telemetry = app.rt_mut().replace_pointer_telemetry(
             crate::platform::win32::touch_input::current_promoted_telemetry(),
+        );
+        #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+        let prev_telemetry = app.rt_mut().replace_pointer_telemetry(
+            crate::platform::wayland::pointer::current_stylus_telemetry(),
         );
         let mapped_button = pointer_button(button);
         let mut dispatched = false;
@@ -377,6 +419,10 @@ impl Host {
                                 app.pointer_down(x, y);
                                 crate::marks::input_handled(false);
                                 app.rt_mut().physical_input(crate::PhysicalInput::Modifiers(map_mods(self.mods)));
+                                // Restore before any OS-modal drag/resize loop can trigger a draw.
+                                if let Some(saved) = saved_pose.take() {
+                                    app.rt_mut().restore_temp_spatial_pose(saved);
+                                }
                                 // AppKit needs the drag started inside this mouse-down.
                                 if let Some(action) = app.rt_mut().take_titlebar_action()
                                     && l.run_titlebar_action(app.rt_mut(), action)
@@ -396,6 +442,9 @@ impl Host {
                         match state {
                             ElementState::Pressed => app.rt_mut().secondary_down(x, y),
                             ElementState::Released => app.secondary_up(x, y),
+                        }
+                        if let Some(saved) = saved_pose.take() {
+                            app.rt_mut().restore_temp_spatial_pose(saved);
                         }
                         // At the pointer, while it's still where the click was (on press for Wayland's
                         // button-press serial, on release for Windows and X11).
@@ -427,7 +476,13 @@ impl Host {
             }
             ButtonTarget::OffPlane => {}
         }
-        #[cfg(target_os = "windows")]
+        if let Some(saved) = saved_pose.take() {
+            app.rt_mut().restore_temp_spatial_pose(saved);
+        }
+        #[cfg(any(
+            target_os = "windows",
+            all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")),
+        ))]
         let _ = app.rt_mut().replace_pointer_telemetry(prev_telemetry);
         if button == MouseButton::Left && !pressed {
             self.control_click = false;

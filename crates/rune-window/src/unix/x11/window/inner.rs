@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use rune_x11::{
     self as x11, ReplyError,
-    sync, xinput,
+    sync,
     xproto::{self, ConfigureWindowAux, EventMask, InputFocus, PropMode},
 };
 
@@ -30,6 +30,7 @@ use super::super::hints::{
     adjust_size_for_dpi, build_normal_hints, initial_x11_position, move_to_fullscreen_monitor,
     pack_net_wm_icon, set_motif_decorations, window_type_atom,
 };
+use super::super::input::{window_core_event_mask, window_xinput_event_mask};
 use super::super::sync_counter::SyncCounter;
 use super::super::xim::ImeRequest;
 
@@ -74,6 +75,7 @@ pub(crate) struct X11WindowState {
     pub(crate) cursor_visible: bool,
     pub(crate) transient_cursor: Option<xproto::Cursor>,
     pub(crate) cursor_grab: CursorGrabMode,
+    pub(crate) locked_cursor_pos: Option<(i16, i16)>,
 }
 
 /// Shared inner X11 window owned by both [`X11Window`] and the event loop's window map.
@@ -90,7 +92,7 @@ pub(crate) struct X11WindowInner {
     pub(crate) dnd_feedback_managed: AtomicBool,
     pub(crate) dnd_feedback: crate::platform::x11::X11DndFeedbackState,
     pub(crate) dnd_hover_root: AtomicU64,
-    pub(crate) dnd_drop_root: AtomicU64,
+    pub(crate) dnd_drop_root: AtomicU64, pub(crate) last_press_serial: AtomicU64,
     pub(crate) dnd_offer_reading: AtomicBool, pub(crate) dnd_offer: Mutex<crate::platform::x11::X11DndOfferChannel>,
     pub(crate) sync_counter: Mutex<Option<SyncCounter>>,
     pub(crate) ime_tx: Sender<ImeRequest>,
@@ -139,13 +141,8 @@ impl X11WindowInner {
             OsError::new(format!("X11 window id failed: {e}"))
         })?;
 
-        let event_mask = EventMask::EXPOSURE
-            | EventMask::STRUCTURE_NOTIFY
-            | EventMask::VISIBILITY_CHANGE
-            | EventMask::KEY_PRESS
-            | EventMask::KEY_RELEASE
-            | EventMask::PROPERTY_CHANGE
-            | EventMask::FOCUS_CHANGE;
+        let xi2_version = xconn.xi2_version();
+        let event_mask = window_core_event_mask(xi2_version.is_some());
 
         let aux = xproto::CreateWindowAux::new()
             .background_pixel(0)
@@ -177,18 +174,15 @@ impl X11WindowInner {
             OsError::new(format!("X11 create_window rejected: {e}"))
         })?;
 
-        // Select XI2 events on this window.
-        let xi_mask = xinput::XIEventMask::BUTTON_PRESS
-            | xinput::XIEventMask::BUTTON_RELEASE
-            | xinput::XIEventMask::MOTION
-            | xinput::XIEventMask::ENTER
-            | xinput::XIEventMask::LEAVE
-            | xinput::XIEventMask::FOCUS_IN
-            | xinput::XIEventMask::FOCUS_OUT
-            | xinput::XIEventMask::TOUCH_BEGIN
-            | xinput::XIEventMask::TOUCH_UPDATE
-            | xinput::XIEventMask::TOUCH_END;
-        xconn.select_xinput_events(xwindow, 1 /* XIAllMasterDevices */, xi_mask);
+        // Select XI2 events on this window when available; otherwise `event_mask` already selects
+        // core X11 pointer and focus events.
+        if let Some(version) = xi2_version {
+            xconn.select_xinput_events(
+                xwindow,
+                1, /* XIAllMasterDevices */
+                window_xinput_event_mask(version),
+            );
+        }
 
         // Create XSync counter before mapping when XSync >= 3.0 is available.
         let sync_counter =
@@ -289,6 +283,7 @@ impl X11WindowInner {
                 cursor_visible: true,
                 transient_cursor: None,
                 cursor_grab: CursorGrabMode::None,
+                locked_cursor_pos: None,
             }),
             wm_state_changed: AtomicBool::new(false),
             hidden_state: AtomicU8::new(0),
@@ -296,7 +291,7 @@ impl X11WindowInner {
             dnd_feedback_managed: AtomicBool::new(false),
             dnd_feedback: crate::platform::x11::X11DndFeedbackState::default(),
             dnd_hover_root: AtomicU64::new(0),
-            dnd_drop_root: AtomicU64::new(0),
+            dnd_drop_root: AtomicU64::new(0), last_press_serial: AtomicU64::new(0),
             dnd_offer_reading: AtomicBool::new(false), dnd_offer: Mutex::default(),
             sync_counter: Mutex::new(sync_counter),
             ime_tx,

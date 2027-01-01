@@ -5492,6 +5492,7 @@ test('keydown leaves browser shortcuts un-prevented in focused text inputs unles
             { key: 'i', code: 'KeyI', ctrlKey: true, altKey: true },
             { key: 'j', code: 'KeyJ', ctrlKey: true, altKey: true },
             { key: 'u', code: 'KeyU', ctrlKey: true, altKey: true },
+            { key: 'A', code: 'KeyA', ctrlKey: true, shiftKey: true },
             { key: 'I', code: 'KeyI', ctrlKey: true, shiftKey: true },
             { key: 'J', code: 'KeyJ', ctrlKey: true, shiftKey: true },
             { key: 'C', code: 'KeyC', ctrlKey: true, shiftKey: true },
@@ -5512,7 +5513,8 @@ test('keydown leaves browser shortcuts un-prevented in focused text inputs unles
 
             // When an app handler explicitly consumes a browser shortcut (e.g. in-app Cmd/Ctrl+F or zoom),
             // syncKey(h, true) prevents the browser's default action.
-            consumeKeys = new Set(['f', 'l', '+', '0']);
+            consumeKeys = new Set(['a', 'f', 'l', '+', '0']);
+            assert.equal(dispatchKeydown(field, { key: 'A', code: 'KeyA', ctrlKey: true, shiftKey: true }), true);
             assert.equal(dispatchKeydown(field, { key: 'f', code: 'KeyF', ctrlKey: true }), true);
             assert.equal(dispatchKeydown(field, { key: 'l', code: 'KeyL', ctrlKey: true }), true);
             assert.equal(dispatchKeydown(field, { key: '+', code: 'Equal', ctrlKey: true, shiftKey: true }), true);
@@ -11919,6 +11921,66 @@ test('takeWheelMeta queues DOM_DELTA_PIXEL metadata in FIFO order, delta-matches
     void win;
 });
 
+test('wheel events capture canvas-relative clientX/clientY for pixel, line, and page deltas after blur', () => {
+    const { win, canvas, events, h } = setup({ platform: 'MacIntel' });
+    canvas.getBoundingClientRect = () => ({ left: 20, top: 30, right: 820, bottom: 630, width: 800, height: 600 });
+    canvas.clientLeft = 2;
+    canvas.clientTop = 4;
+    const out = new Float64Array(7);
+    try {
+        // Blur without any prior pointermove (inactive macOS window).
+        win.dispatchEvent({ type: 'blur' });
+
+        // DOM_DELTA_PIXEL records padding-box-relative [x, y] into out[5..7].
+        canvas.dispatchEvent({
+            type: 'wheel', target: canvas, deltaMode: 0, deltaX: 0, deltaY: 120,
+            wheelDeltaX: 0, wheelDeltaY: -120, clientX: 222, clientY: 134,
+            preventDefault() {},
+        });
+        assert.equal(bridge.takeWheelMeta(h, 0, -120, out, 0), true);
+        assert.deepEqual([...out], [0, 0, 120, 0, -120, 200, 100]);
+
+        // DOM_DELTA_LINE matches only when expectedMode === 1 and carries [x, y].
+        canvas.dispatchEvent({
+            type: 'wheel', target: canvas, deltaMode: 1, deltaX: 0, deltaY: 3,
+            clientX: 322, clientY: 234, preventDefault() {},
+        });
+        assert.equal(bridge.takeWheelMeta(h, 0, -3, out, 0), false);
+        assert.ok(Number.isNaN(out[5]) && Number.isNaN(out[6]));
+        assert.equal(bridge.takeWheelMeta(h, 0, -3, out, 1), true);
+        assert.equal(out[0], 1);
+        assert.equal(out[5], 300);
+        assert.equal(out[6], 200);
+
+        // Missing clientX/clientY writes NaN rather than fabricating (0, 0).
+        canvas.dispatchEvent({
+            type: 'wheel', target: canvas, deltaMode: 0, deltaX: 0, deltaY: 50,
+            preventDefault() {},
+        });
+        assert.equal(bridge.takeWheelMeta(h, 0, -50, out, 0), true);
+        assert.ok(Number.isNaN(out[5]) && Number.isNaN(out[6]));
+
+        // DOM_DELTA_PAGE forwards canvas-relative x/y on wheel_page (and omits them when absent).
+        events.length = 0;
+        canvas.dispatchEvent({
+            type: 'wheel', target: canvas, deltaMode: 2, deltaX: 0, deltaY: 1,
+            clientX: 122, clientY: 84, preventDefault() {},
+        });
+        canvas.dispatchEvent({
+            type: 'wheel', target: canvas, deltaMode: 2, deltaX: 0, deltaY: -1,
+            preventDefault() {},
+        });
+        const pages = events.filter(e => e.kind === 'wheel_page');
+        assert.equal(pages.length, 2);
+        assert.equal(pages[0].x, 100);
+        assert.equal(pages[0].y, 50);
+        assert.equal('x' in pages[1], false);
+        assert.equal('y' in pages[1], false);
+    } finally {
+        bridge.destroy(h);
+    }
+});
+
 test('focusA11y wraps context-owned proxies in persistent semantic container/row wrappers, hides inactive proxy, and cleans up on destroy', () => {
     const { body, canvas, h } = setup();
     let container = null;
@@ -13373,6 +13435,7 @@ test('browserShortcut covers macOS/non-macOS browser chords, Emacs Ctrl separati
             { key: 'o', code: 'KeyO', ctrlKey: true },
             { key: 'j', code: 'KeyJ', ctrlKey: true },
             { key: 'h', code: 'KeyH', ctrlKey: true },
+            { key: 'A', code: 'KeyA', ctrlKey: true, shiftKey: true },
             { key: 'B', code: 'KeyB', ctrlKey: true, shiftKey: true },
             { key: 'O', code: 'KeyO', ctrlKey: true, shiftKey: true },
             { key: 'J', code: 'KeyJ', ctrlKey: true, shiftKey: true },
@@ -13401,6 +13464,8 @@ test('browserShortcut covers macOS/non-macOS browser chords, Emacs Ctrl separati
         assert.equal(dispatchKeydown(lin.canvas, { key: 'ArrowLeft', code: 'ArrowLeft', altKey: true }), true);
         bridge.syncKey(lin.h, true);
         assert.equal(dispatchKeydown(lin.canvas, { key: 'h', code: 'KeyH', ctrlKey: true }), true);
+        bridge.syncKey(lin.h, true);
+        assert.equal(dispatchKeydown(lin.canvas, { key: 'A', code: 'KeyA', ctrlKey: true, shiftKey: true }), true);
 
         // Stray proxy (!inField): forwards non-F5/F12 function keys & nav keys un-prevented while skipping F5/F12.
         bridge.sync(lin.h, '', '', 0, 0, 0, false);
@@ -13442,6 +13507,7 @@ test('browserShortcut covers macOS/non-macOS browser chords, Emacs Ctrl separati
             { key: 'd', code: 'KeyD', metaKey: true },
             { key: 'o', code: 'KeyO', metaKey: true },
             { key: 'j', code: 'KeyJ', metaKey: true },
+            { key: 'A', code: 'KeyA', metaKey: true, shiftKey: true },
             { key: 'B', code: 'KeyB', metaKey: true, shiftKey: true },
             { key: 'O', code: 'KeyO', metaKey: true, shiftKey: true },
             { key: 'J', code: 'KeyJ', metaKey: true, shiftKey: true },
@@ -13466,6 +13532,7 @@ test('browserShortcut covers macOS/non-macOS browser chords, Emacs Ctrl separati
             { key: 'h', code: 'KeyH', ctrlKey: true },
             { key: 'r', code: 'KeyR', ctrlKey: true },
             { key: 'l', code: 'KeyL', ctrlKey: true },
+            { key: 'A', code: 'KeyA', ctrlKey: true, shiftKey: true },
             { key: 'ArrowLeft', code: 'ArrowLeft', altKey: true },
             { key: 'ArrowLeft', code: 'ArrowLeft', metaKey: true, shiftKey: true },
         ]) {
@@ -13491,6 +13558,7 @@ test('browserShortcut covers macOS/non-macOS browser chords, Emacs Ctrl separati
             assert.equal(dispatchKeydown(mac.canvas, { key: 'Tab', code: 'Tab', ctrlKey: true }), true);
             assert.equal(dispatchKeydown(mac.canvas, { key: 'ArrowLeft', code: 'ArrowLeft', metaKey: true, altKey: true }), true);
             assert.equal(dispatchKeydown(mac.canvas, { key: 't', code: 'KeyT', metaKey: true }), true);
+            assert.equal(dispatchKeydown(mac.canvas, { key: 'A', code: 'KeyA', metaKey: true, shiftKey: true }), true);
             assert.equal(dispatchKeydown(mac.canvas, { key: 'p', code: 'KeyP', metaKey: true }), false);
         } finally {
             Object.defineProperty(globalThis, 'navigator', { value: origNav, configurable: true });

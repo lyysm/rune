@@ -16,6 +16,8 @@
     #[doc(hidden)] pub present_mode: Option<rune_gpu::PresentMode>,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     #[doc(hidden)] pub retain_large_damage: bool,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[doc(hidden)] pub layer_cache_budget: Option<u64>,
     #[doc(hidden)] pub wheel_glide: bool,
     #[doc(hidden)] pub wheel_curve: crate::WheelCurve,
     #[doc(hidden)] pub wheel_line: Option<f32>,
@@ -51,6 +53,13 @@
     #[doc(hidden)] pub capture_panic_location: bool,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     #[doc(hidden)] pub owner_app_id: u64,
+    #[doc(hidden)] pub color_scheme: crate::ColorScheme,
+    #[doc(hidden)] pub modifier_keys: bool,
+    #[doc(hidden)] pub media_keys: bool,
+    #[doc(hidden)] pub keymap: Option<crate::Keymap>,
+    #[doc(hidden)] pub app_id: Option<String>,
+    #[doc(hidden)] pub live_peer_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    #[doc(hidden)] pub owner_shared: Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 impl Default for SharedWindowDefaults {
@@ -66,6 +75,7 @@ impl Default for SharedWindowDefaults {
             vsync: true,
             present_mode: None,
             retain_large_damage: false,
+            layer_cache_budget: None,
             wheel_glide: true,
             wheel_curve: crate::WheelCurve::Chromium,
             wheel_line: None,
@@ -96,6 +106,13 @@ impl Default for SharedWindowDefaults {
             recover_panics: false,
             capture_panic_location: false,
             owner_app_id: 0,
+            color_scheme: crate::ColorScheme::System,
+            modifier_keys: false,
+            media_keys: false,
+            keymap: None,
+            app_id: None,
+            live_peer_count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            owner_shared: None,
         }
     }
 }
@@ -113,6 +130,7 @@ impl SharedWindowDefaults {
             vsync: app.vsync,
             present_mode: app.present_mode,
             retain_large_damage: app.retain_large_damage,
+            layer_cache_budget: app.layer_cache_budget,
             wheel_glide: app.runtime.wheel_glide,
             wheel_curve: app.runtime.wheel_curve,
             wheel_line: app.runtime.wheel_line,
@@ -140,6 +158,42 @@ impl SharedWindowDefaults {
             recover_panics: app.runtime.recover_panics,
             capture_panic_location: app.runtime.capture_panic_location,
             owner_app_id: app.shared.core.id(),
+            color_scheme: app.color_scheme,
+            modifier_keys: app.runtime.modifier_keys,
+            media_keys: app.runtime.media_keys,
+            keymap: app.runtime.keymap.clone(),
+            app_id: app.app_id.clone(),
+            live_peer_count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            owner_shared: Some(std::sync::Arc::new(std::sync::Arc::downgrade(&app.shared))),
         }
+    }
+
+    #[doc(hidden)]
+    pub fn owner_shared_weak<S: 'static>(&self) -> Option<std::sync::Weak<crate::app::Shared<S>>> {
+        let any: &dyn std::any::Any = self.owner_shared.as_deref()?;
+        any.downcast_ref::<std::sync::Weak<crate::app::Shared<S>>>().cloned()
+    }
+
+    #[doc(hidden)]
+    pub fn has_live_peers(&self) -> bool {
+        self.live_peer_count.load(std::sync::atomic::Ordering::Acquire) > 0
+    }
+}
+
+/// Keeps the shared live peer count incremented for its lifetime.
+#[doc(hidden)]
+pub struct SharedPeerGuard(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl SharedPeerGuard {
+    #[doc(hidden)]
+    pub fn new(count: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        count.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Self(std::sync::Arc::clone(count))
+    }
+}
+
+impl Drop for SharedPeerGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     }
 }

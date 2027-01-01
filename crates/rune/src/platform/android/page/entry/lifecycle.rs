@@ -122,23 +122,29 @@ impl TypedPage {
         self.env_touch_controls = env.touch_controls;
         core.set_touch_controls(env.touch_controls);
         core.set_os_drag(false);
-        core.set_pointer_lock_supported(false);
+        core.set_pointer_lock_policy(if env.pointer_lock_supported {
+            crate::runtime::LockPolicy::Async
+        } else {
+            crate::runtime::LockPolicy::Unsupported
+        });
         #[cfg(target_os = "android")]
         {
             core.host.open_urls_natively = true;
             core.host.file_dialogs = true;
             core.host.user_presence_host = true;
+            core.host.payment_host = cfg!(feature = "pay");
             core.host.text_menus = true;
         }
         #[cfg(any(target_os = "android", test))]
         {
             core.host.share_sheets = true;
+            core.host.auth_session_host = true;
         }
         let now = crate::time::now();
         core.wall_start = Some(now);
         core.frame.set_record_events(false);
         core.set_safe_area(env.safe_area);
-        core.set_keyboard_inset(env.keyboard_inset);
+        env.apply_keyboard(core, false);
         core.set_display_features(env.display_features.as_deref().unwrap_or(&[]).iter().copied());
         if let Some(secs) = env.touch_long_press {
             core.set_touch_long_press(secs);
@@ -181,13 +187,18 @@ impl TypedPage {
             core.set_viewport(env.viewport, env.scale);
             core.set_system_dark(dark);
             core.set_safe_area(env.safe_area);
-            core.set_keyboard_inset(env.keyboard_inset);
+            env.apply_keyboard(core, true);
             core.set_display_features(env.display_features.as_deref().unwrap_or(&[]).iter().copied());
             if self.env_touch_controls != env.touch_controls {
                 self.env_touch_controls = env.touch_controls;
                 core.set_touch_controls(env.touch_controls);
             }
             core.set_touch_long_press(env.touch_long_press.unwrap_or(0.0));
+            core.set_pointer_lock_policy(if env.pointer_lock_supported {
+                crate::runtime::LockPolicy::Async
+            } else {
+                crate::runtime::LockPolicy::Unsupported
+            });
             core.set_system_accent(env.accent);
             core.set_system_reduced_transparency(env.reduced_transparency);
             core.set_system_reduced_motion(env.reduced_motion);

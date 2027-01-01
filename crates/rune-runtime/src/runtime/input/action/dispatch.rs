@@ -40,6 +40,15 @@ impl RuntimeCore {
         ) {
             self.kbd.pending_nav_key = false;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let action = if self.shared_popup_owns_focus() && app.has_shared_popup_sync() {
+            match self.try_forward_action_to_shared_popup(app, action, one) {
+                Ok(ran) => return ran,
+                Err(action) => action,
+            }
+        } else {
+            action
+        };
         match action {
             Action::WindowFocus(focused) => {
                 let mut cues_changed = false;
@@ -67,7 +76,9 @@ impl RuntimeCore {
                     self.kbd.clear_held();
                     self.cancel_pending_pastes();
                 }
-                self.dispatch_physical(app, event, fallback, logical_modifier, one)
+                let ran = self.dispatch_physical(app, event, fallback, logical_modifier, one);
+                self.kbd.tick_pending_disarms();
+                ran
             }
             Action::FocusControl(path) => {
                 let changed = self.set_focus(app, Some(path), false);
@@ -129,6 +140,7 @@ impl RuntimeCore {
                 token,
                 finished,
             } => self.run_anim_complete(app, path, token, finished, one),
+            Action::SequenceEnd(path, id) => self.run_sequence_end(app, &path, id, one),
             Action::FarFromBottom(path, far) => self
                 .node(&path)
                 .and_then(|n| n.handlers.on_far_from_bottom.clone())
@@ -577,12 +589,17 @@ impl RuntimeCore {
             }
             Action::FileDialog(id, result) => self.run_file_dialog(app, id, result, one),
             Action::UserPresence(id, result) => self.run_user_presence(app, id, result, one),
+            Action::Payment(id, result) => self.run_payment(app, id, result, one),
             Action::SubtreeCapture(id, result) => self.run_subtree_capture(app, id, result, one),
             Action::CopyImageDone(f, result) => {
                 f(app.states(), result, one);
                 true
             }
             Action::Shared(f, result) => {
+                f(app.states(), result, one);
+                true
+            }
+            Action::AuthSession(f, result) => {
                 f(app.states(), result, one);
                 true
             }

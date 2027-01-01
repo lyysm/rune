@@ -176,9 +176,9 @@ use commit::text_layout::*;
 pub use input::help_look::HelpLook;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(unused_imports))]
 #[doc(hidden)] pub use input::physical::Unhandled;
-#[cfg(any(target_arch = "wasm32", any(test, feature = "test-helpers")))]
+#[cfg(any(target_arch = "wasm32", target_os = "android", any(test, feature = "test-helpers")))]
 #[doc(hidden)] pub use input::pointer_lock::LockEffect;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android", any(test, feature = "test-helpers")))]
 #[doc(hidden)] pub use input::pointer_lock::LockPolicy;
 #[doc(hidden)] pub use input::titlebar::WindowMenu;
 #[cfg(any(not(target_arch = "wasm32"), any(test, feature = "test-helpers")))]
@@ -286,6 +286,7 @@ pub use cx::{Cx, Env, Waker, commit_generation};
 pub use cx::display_features::{DISPLAY_FEATURES_ENV, DisplayFeature, DisplayFeatureKind, DisplayFeatureOcclusion, DisplayFeatureOrientation, DisplayFeatureState};
 pub use cx::edr_headroom::EdrHeadroom;
 pub use cx::keyboard_inset::{KeyboardCurve, KeyboardShift};
+#[doc(hidden)] pub use cx::keyboard_inset::{InteractiveKeyboardCommand, InteractiveKeyboardMode};
 #[cfg(any(target_os = "ios", any(test, feature = "test-helpers")))]
 #[doc(hidden)] pub use cx::keyboard_inset::sanitize_duration as sanitize_keyboard_anim_duration;
 pub use cx::provided::{Provided, provided};

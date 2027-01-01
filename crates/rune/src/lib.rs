@@ -82,6 +82,8 @@ pub(crate) mod a11y_host;
 #[cfg(feature = "full-runtime")]
 pub mod app_drag;
 #[cfg(feature = "full-runtime")]
+pub mod auth_session;
+#[cfg(feature = "full-runtime")]
 pub mod clipboard;
 #[cfg(feature = "full-runtime")]
 pub mod clock;
@@ -147,6 +149,8 @@ pub mod motion_gate {
 }
 #[cfg(feature = "full-runtime")]
 pub mod native_view;
+#[cfg(feature = "full-runtime")]
+pub mod pay;
 #[cfg(feature = "full-runtime")]
 #[cfg(any(feature = "devtools", all(test, not(target_arch = "wasm32"))))]
 pub mod playground;
@@ -280,10 +284,13 @@ pub use app::{
     GpuFallbackStage, GpuFrameRequest, GpuFrameSink, IoAction, IoControl, IoInterest, IoReadiness,
     IoSourceError, IoSourceHandle, IslandHandle, IslandMemory,
     IslandMemorySharing, LaunchReason, MAX_CRASH_REPORTS, MAX_SAVED_STATE_BYTES, NativeIoSource,
+    PendingCrashReport,
     QuitKeyEvent, QuitKeyResponse, QuitResponse, RELAUNCH_DROPS, RemoteNotificationCompletion, RemoteNotificationFetchResult,
     RuntimeMemory, SavedState, SavedStateRuntime, ServiceInput, SharedIslandMemory,
-    SurfaceConfigSummary, WebIsland, capture_color_info, extra_args, frame_sink_fn,
+    StallReport, SurfaceConfigSummary, WebIsland, acknowledge_crash_report,
+    acknowledge_crash_report_in, capture_color_info, extra_args, frame_sink_fn,
     io_sources_supported, is_headless, launch_reason, launched_at_login,
+    peek_crash_reports, peek_crash_reports_in,
     run, run_windows, run_windows_with, run_windows_with_args, run_windows_with_cpu_first,
     run_with, set_app_id, take_crash_reports, take_crash_reports_in, try_run_windows_with,
     try_run_windows_with_args,
@@ -295,6 +302,8 @@ pub use app_drag::{
     ActiveAppDragInfo, AppDragId, AppDragPreview, DEFAULT_DRAG_PREVIEW_OPACITY, DragPayload,
     PayloadDragOutcome, PayloadHover, PayloadHoverPhase,
 };
+#[cfg(feature = "full-runtime")]
+pub use auth_session::{AuthResult, AuthSessionOptions};
 #[cfg(feature = "full-runtime")]
 pub use clipboard::{
     ClipboardChange, ClipboardContent, ClipboardHandoffOutcome, ClipboardImage, ClipboardOffer, ClipboardOfferToken, ClipboardOwner, ClipboardReadCancel, ClipboardReadError, ClipboardReadKind, ClipboardReadOptions, ClipboardReadRequest,
@@ -479,6 +488,8 @@ pub use growth::{GROWTH, StreamEdge, edge};
 #[cfg(feature = "full-runtime")]
 pub use haptics::{Haptic, HapticOutcome, ImpactStrength};
 #[cfg(feature = "full-runtime")]
+pub use image::AnimatedRgba;
+#[cfg(feature = "full-runtime")]
 pub use image::AnimationControl;
 #[cfg(feature = "full-runtime")]
 pub use image::BUDGET_HEAD_THRESHOLD;
@@ -495,11 +506,15 @@ pub use image::{CropRect, EncodeFormat};
 #[cfg(feature = "full-runtime")]
 pub use image::FrameRgba;
 #[cfg(feature = "full-runtime")]
+pub use image::FrameRgbaIter;
+#[cfg(feature = "full-runtime")]
 pub use image::GpuBudget;
 #[cfg(feature = "full-runtime")]
 pub use image::GpuStats;
 #[cfg(feature = "full-runtime")]
 pub use image::HeifError;
+#[cfg(feature = "full-runtime")]
+pub use image::WebmError;
 #[cfg(feature = "full-runtime")]
 pub use image::Image;
 #[cfg(feature = "full-runtime")]
@@ -570,6 +585,10 @@ pub use image::heif_available;
 pub use image::heif_release;
 #[cfg(feature = "full-runtime")]
 pub use image::heif_sequences_available;
+#[cfg(feature = "full-runtime")]
+pub use image::webm_available;
+#[cfg(feature = "full-runtime")]
+pub use image::webm_release;
 #[cfg(feature = "full-runtime")]
 pub use image::probe_raster;
 #[cfg(feature = "full-runtime")]
@@ -692,6 +711,10 @@ pub use overlay::sizing::ContentSizing;
 pub use overlay::wayland_layer::{ExclusiveZone, WaylandLayer};
 #[cfg(feature = "full-runtime")]
 pub use overlay::{Availability, CommittedOutcome, OverlayHandle, OverlaySpec, ScreenEdge};
+#[cfg(feature = "full-runtime")]
+pub use pay::{
+    PaymentEnvironment, PaymentItem, PaymentNetwork, PaymentRequest, PaymentResult,
+};
 #[cfg(feature = "full-runtime")]
 pub use pixels::Pixels;
 #[cfg(feature = "full-runtime")]
@@ -1092,14 +1115,21 @@ pub use windows::{
 /// Exports the Android JNI entry point (`JNI_OnLoad`) for a Rune app compiled as a `cdylib`.
 ///
 /// Pass your app's entry function (typically `main`). When `dev.rune.RuneView` loads your shared
-/// library via `System.loadLibrary`, `JNI_OnLoad` installs logcat forwarding, binds `RuneView`'s
+/// library via `System.loadLibrary`, `JNI_OnLoad` installs the logcat panic hook and forwards any
+/// `stdout`/`stderr` descriptor currently pointing at `/dev/null` to logcat, binds `RuneView`'s
 /// native methods with `RegisterNatives`, and registers `entry` to run when `RuneView` initializes.
+///
+/// Pass `redirect_stdio = false` (e.g. `rune::android_main!(start, redirect_stdio = false);`) to
+/// skip `stdout`/`stderr` redirection unconditionally while keeping the `E/Rune` panic hook.
 ///
 /// Expands to nothing on non-Android targets so the same source compiles on desktop, web and iOS.
 /// Safe to invoke from crates with `#![forbid(unsafe_code)]`.
 #[macro_export]
 macro_rules! android_main {
-    ($entry:path) => {
+    ($entry:path $(,)?) => {
+        $crate::android_main!($entry, redirect_stdio = true);
+    };
+    ($entry:path, redirect_stdio = $redirect_stdio:expr $(,)?) => {
         #[cfg(target_os = "android")]
         const _: () = {
             #[unsafe(no_mangle)]
@@ -1108,8 +1138,9 @@ macro_rules! android_main {
                 _reserved: *mut ::std::ffi::c_void,
             ) -> i32 {
                 let entry: fn() = $entry;
+                let redirect_stdio: bool = $redirect_stdio;
                 // SAFETY: ART passes a valid `JavaVM*` to `JNI_OnLoad` when loading this library.
-                unsafe { $crate::__android::jni_on_load(vm, entry) }
+                unsafe { $crate::__android::jni_on_load_with_options(vm, entry, redirect_stdio) }
             }
         };
     };

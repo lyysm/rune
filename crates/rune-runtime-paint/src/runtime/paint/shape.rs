@@ -4,6 +4,8 @@
 #[doc(hidden)] pub mod mask;
 #[doc(hidden)] pub mod rotate_box;
 #[doc(hidden)] pub mod stroke;
+mod group;
+mod image;
 mod tris;
 use mask::inverse_fill_local_bounds;
 
@@ -55,6 +57,8 @@ use super::*;
     /// when zero instances were emitted), so the recorded instances cannot be shift- or
     /// reclip-reused across clip/viewport changes.
     #[doc(hidden)] pub clip_culled: bool,
+    /// A solid fill needed `ImageAtlas` for an AA sliver mask while `images` was `None`.
+    #[doc(hidden)] pub needs_images: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -134,23 +138,26 @@ impl ShapeCtx {
         let (sin, cos) = angle.sin_cos();
         (sin, cos, pivot)
     });
-    let ctx = ShapeCtx { origin, k, k_px, stroke_k_px, rect_snap, direct_turn, turn_sc, quantize, opacity, srgb, clip, cull_clip, fade };
+    let mut ctx = ShapeCtx { origin, k, k_px, stroke_k_px, rect_snap, direct_turn, turn_sc, quantize, opacity, srgb, clip, cull_clip, fade };
     let fixed = shape.fixed_arity;
-    let mut unquantized = false;
+    let (mut unquantized, mut needs_images) = (false, false);
+    let mut groups: Vec<group::OpenGroup> = Vec::new();
     for op in &shape.ops {
         let before = out.len();
         let mut op_unquantized = false;
         'op: {
             match op {
                 Op::Stroke { points, closed, width, cap, color } => {
-                    let fill = premul(*color, opacity, srgb);
+                    let fill = premul(*color, ctx.opacity, srgb);
                     if fill[3] <= 0.0005 || !width.is_finite() || *width <= 0.0 || points.len() < 2 {
                         break 'op;
                     }
                     let n = points.len();
                     let count = if *closed { n } else { n - 1 };
                     // Fast path: opaque or single-segment Butt/Round strokes stay on zero-triangulation KIND_SEGMENT.
-                    if *cap != LineCap::Square && (fill[3] >= 0.9995 || count == 1) {
+                    let curved_round = *cap == LineCap::Round && fill[3] >= 0.9995 && stroke::has_curved_round_joints(points, *closed, k);
+                    if curved_round && images.is_none() { needs_images = true; }
+                    if *cap != LineCap::Square && (fill[3] >= 0.9995 || count == 1) && !(curved_round && images.is_some()) {
                         let hw = *width * stroke_k_px * 0.5;
                         unshiftable |= !stroke_seg_local_on_grid(points, k, hw, quantize);
                         push_shape_segments(out, points, *closed, hw, *cap == LineCap::Round, fill, &ctx);
@@ -158,12 +165,12 @@ impl ShapeCtx {
                         unshiftable = true;
                         let join = if *cap == LineCap::Round { crate::shape::LineJoin::Round } else { crate::shape::LineJoin::Bevel };
                         let style = crate::shape::StrokeStyle::new().with_cap(*cap).with_join(join);
-                        push_expanded_shape_stroke(out, points, *closed, *width, &style, fill, &ctx);
+                        clip_culled |= push_expanded_shape_stroke(out, points, *closed, *width, &style, fill, &ctx, images.as_deref_mut(), &mut needs_images);
                         op_unquantized = true;
                     }
                 }
                 Op::Segment { a, b, width, cap, color } => {
-                    let fill = premul(*color, opacity, srgb);
+                    let fill = premul(*color, ctx.opacity, srgb);
                     if fill[3] <= 0.0005 || !width.is_finite() || *width <= 0.0 {
                         break 'op;
                     }
@@ -175,24 +182,27 @@ impl ShapeCtx {
                     } else {
                         unshiftable = true;
                         let style = crate::shape::StrokeStyle::new().with_cap(*cap).with_join(crate::shape::LineJoin::Bevel);
-                        push_expanded_shape_stroke(out, &pts, false, *width, &style, fill, &ctx);
+                        clip_culled |= push_expanded_shape_stroke(out, &pts, false, *width, &style, fill, &ctx, images.as_deref_mut(), &mut needs_images);
                         op_unquantized = true;
                     }
                 }
                 Op::Hidden => push_hidden_instance(out, origin),
+                Op::BeginGroup { opacity: g } => { unshiftable = true; clip_culled = true; group::begin_group(out, &mut groups, &mut ctx, *g); }
+                Op::BeginLayer { opacity: g, blend, blur, isolated } => { unshiftable = true; clip_culled = true; group::begin_layer(out, &mut groups, &mut ctx, *g, *blend, *blur, *isolated); }
+                Op::FillLayer { color, blend } => { unshiftable = true; clip_culled = true; group::fill_layer(out, &groups, &ctx, *color, *blend); }
+                Op::EndGroup => { unshiftable = true; clip_culled = true; group::end_group(out, &mut groups, &mut ctx); }
                 Op::Fill { points, color, anti_alias } => {
-                    let fill = premul(*color, opacity, srgb);
-                    if fill[3] <= 0.0005 {
-                        break 'op;
+                    let fill = premul(*color, ctx.opacity, srgb);
+                    if fill[3] <= 0.0005 { break 'op; }
+                    let c = std::slice::from_ref(points);
+                    if mask::try_push_fill_mask(out, c, [0.0; 2], crate::shape::FillRule::NonZero, *anti_alias, fill, &ctx, images.as_deref_mut()) {
+                        unshiftable = true; clip_culled = true; op_unquantized = true; break 'op;
                     }
-                    if mask::try_push_fill_mask(out, std::slice::from_ref(points), [0.0; 2], crate::shape::FillRule::NonZero, *anti_alias, fill, &ctx, images.as_deref_mut()) {
-                        unshiftable = true;
-                        clip_culled = true;
-                        op_unquantized = true;
-                        break 'op;
+                    let tris = crate::shape::triangulate(points);
+                    if mask::try_push_sliver_mask(out, c, points, &tris, crate::shape::FillRule::NonZero, *anti_alias, fill, &ctx, images.as_deref_mut(), &mut needs_images) {
+                        unshiftable = true; clip_culled = true; op_unquantized = true; break 'op;
                     }
                     unshiftable |= !pts_local_on_grid(points, k, quantize);
-                    let tris = crate::shape::triangulate(points);
                     push_flat_triangles(out, points, &tris, *anti_alias, fill, &ctx);
                 }
                 Op::Rect { .. } | Op::RectCorners(..) => {
@@ -201,7 +211,7 @@ impl ShapeCtx {
                         Op::RectCorners(rc) => (rc.rect, rc.radii, rc.color),
                         _ => unreachable!(),
                     };
-                    let fill = premul(color, opacity, srgb);
+                    let fill = premul(color, ctx.opacity, srgb);
                     let [_, _, rw, rh] = rect;
                     if fill[3] <= 0.0005 || rw <= 0.0 || rh <= 0.0 {
                         break 'op;
@@ -223,8 +233,8 @@ impl ShapeCtx {
                         border: [0.0; 4],
                         params: [0.0, KIND_RECT, 0.0, 1.0],
                         uv: [0.0; 4],
-                        clip,
-                        fade: crate::render::pack_fade(fade, clip, clip),
+                        clip: ctx.clip,
+                        fade: crate::render::pack_fade(ctx.fade, ctx.clip, ctx.clip),
                     });
                 }
                 Op::StrokeStyled(_)
@@ -235,8 +245,9 @@ impl ShapeCtx {
                 | Op::FillGradient { .. }
                 | Op::FillCompoundGradient { .. }
                 | Op::FillAreaGradient { .. }
-                | Op::RectGradient { .. } => {
-                    op_unquantized = push_cold_op(out, shape, op, &ctx, outlines.as_deref_mut(), images.as_deref_mut(), &mut unshiftable, &mut clip_culled);
+                | Op::RectGradient { .. }
+                | Op::Image(..) => {
+                    op_unquantized = push_cold_op(out, shape, op, &ctx, outlines.as_deref_mut(), images.as_deref_mut(), &mut unshiftable, &mut clip_culled, &mut needs_images);
                 }
             }
         }
@@ -247,9 +258,12 @@ impl ShapeCtx {
             push_hidden_instance(out, origin);
         }
     }
-    ShapeEmitFlags { unquantized_tri: unquantized, unshiftable, clip_culled }
+    group::close_all(out, &mut groups, &mut ctx);
+    ShapeEmitFlags { unquantized_tri: unquantized, unshiftable, clip_culled, needs_images }
 }
 
+/// Emits a zero-extent placeholder slot keeping `clip: [0.0; 4]` so `Instance::pixel_bounds` stays
+/// `[0; 4]`; `shift::layers::is_hidden_shape_slot` keeps that sentinel clip zeroed across shifts.
 #[cold]
 #[inline(never)]
 fn push_hidden_instance(out: &mut Vec<Instance>, origin: [f32; 2]) {
@@ -270,14 +284,7 @@ fn push_flat_triangles(out: &mut Vec<Instance>, verts: &[[f32; 2]], tris: &[([us
     push_triangles(out, verts, tris, anti_alias, |p| ctx.at(p), |_| fill, ctx.clip, ctx.fade);
 }
 
-#[cold]
-#[inline(never)]
-fn push_expanded_shape_stroke(
-    out: &mut Vec<Instance>, points: &[[f32; 2]], closed: bool, width: f32,
-    style: &crate::shape::StrokeStyle, fill: [f32; 4], ctx: &ShapeCtx,
-) -> bool {
-    stroke::push_expanded_stroke_culled(out, points, closed, width, style, ctx.origin, ctx.k, ctx.stroke_k_px, ctx.quantize, ctx.turn_sc, fill, ctx.clip, ctx.cull_clip, ctx.fade)
-}
+use stroke::push_expanded_shape_stroke;
 
 #[cold]
 #[inline(never)]
@@ -361,8 +368,8 @@ fn push_fill_diagram_cold(
 fn push_cold_op(
     out: &mut Vec<Instance>, shape: &Shape, op: &Op, ctx: &ShapeCtx,
     outlines: Option<&mut crate::text::outline::OutlineStore>,
-    images: Option<&mut crate::pixels::ImageAtlas>,
-    unshiftable: &mut bool, clip_culled: &mut bool,
+    mut images: Option<&mut crate::pixels::ImageAtlas>,
+    unshiftable: &mut bool, clip_culled: &mut bool, needs_images: &mut bool,
 ) -> bool {
     match op {
         Op::StrokeStyled(styled) => {
@@ -378,7 +385,9 @@ fn push_cold_op(
             };
             let single_open = !*closed && points.len() == 2;
             let round_solid = style.cap() == LineCap::Round && style.join() == crate::shape::LineJoin::Round;
-            if !style.is_dashed() && style.cap() != LineCap::Square && (single_open || (fill[3] >= 0.9995 && round_solid)) {
+            let curved_round = !style.is_dashed() && !single_open && round_solid && fill[3] >= 0.9995 && stroke::has_curved_round_joints(points, *closed, ctx.k);
+            if curved_round && images.is_none() { *needs_images = true; }
+            if !style.is_dashed() && style.cap() != LineCap::Square && (single_open || (fill[3] >= 0.9995 && round_solid && !(curved_round && images.is_some()))) {
                 let hw = if style.is_hairline() { 0.5 } else { eff_width * ctx.stroke_k_px * 0.5 };
                 *unshiftable |= !stroke_seg_local_on_grid(points, ctx.k, hw, ctx.quantize);
                 push_shape_segments(out, points, *closed, hw, style.cap() == LineCap::Round, fill, ctx);
@@ -393,17 +402,15 @@ fn push_cold_op(
                 if flags.emitted_triangles || !flags.all_on_grid { *unshiftable = true; true } else { false }
             } else {
                 *unshiftable = true;
-                *clip_culled |= push_expanded_shape_stroke(out, points, *closed, eff_width, style, fill, ctx);
+                *clip_culled |= push_expanded_shape_stroke(out, points, *closed, eff_width, style, fill, ctx, images, needs_images);
                 true
             }
         }
         Op::FillCompound { contours, rule, color, anti_alias } => {
             let fill = premul(*color, ctx.opacity, ctx.srgb);
             if fill[3] <= 0.0005 { return false; }
-            if mask::try_push_fill_mask(out, contours, [0.0; 2], *rule, *anti_alias, fill, ctx, images) {
-                *unshiftable = true;
-                *clip_culled = true;
-                return true;
+            if mask::try_push_fill_mask(out, contours, [0.0; 2], *rule, *anti_alias, fill, ctx, images.as_deref_mut()) {
+                *unshiftable = true; *clip_culled = true; return true;
             }
             let (verts, tris) = if rule.is_inverse() {
                 *unshiftable = true;
@@ -413,6 +420,9 @@ fn push_cold_op(
             } else {
                 crate::shape::triangulate_compound(contours, *rule)
             };
+            if mask::try_push_sliver_mask(out, contours, &verts, &tris, *rule, *anti_alias, fill, ctx, images, needs_images) {
+                *unshiftable = true; *clip_culled = true; return true;
+            }
             *unshiftable |= !pts_local_on_grid(&verts, ctx.k, ctx.quantize);
             push_flat_triangles(out, &verts, &tris, *anti_alias, fill, ctx);
             rule.is_inverse()
@@ -420,10 +430,8 @@ fn push_cold_op(
         Op::FillArea { area, color, anti_alias } => {
             let fill = premul(*color, ctx.opacity, ctx.srgb);
             if fill[3] <= 0.0005 { return false; }
-            if mask::try_push_fill_mask(out, area.contours(), [0.0; 2], area.rule(), *anti_alias, fill, ctx, images) {
-                *unshiftable = true;
-                *clip_culled = true;
-                return true;
+            if mask::try_push_fill_mask(out, area.contours(), [0.0; 2], area.rule(), *anti_alias, fill, ctx, images.as_deref_mut()) {
+                *unshiftable = true; *clip_culled = true; return true;
             }
             if area.rule().is_inverse() {
                 *unshiftable = true;
@@ -434,6 +442,9 @@ fn push_cold_op(
                 return true;
             }
             let (verts, tris) = area.triangles();
+            if mask::try_push_sliver_mask(out, area.contours(), verts, tris, area.rule(), *anti_alias, fill, ctx, images, needs_images) {
+                *unshiftable = true; *clip_culled = true; return true;
+            }
             *unshiftable |= !pts_local_on_grid(verts, ctx.k, ctx.quantize);
             push_flat_triangles(out, verts, tris, *anti_alias, fill, ctx);
             false
@@ -446,6 +457,12 @@ fn push_cold_op(
             *unshiftable |= push_fill_diagram_cold(out, spec, *offset, *color, budget.as_deref(), ctx, outlines, images, &mut masked);
             *clip_culled |= masked;
             spec.fill_rule().is_inverse() || masked
+        }
+        Op::Image(img) => {
+            *unshiftable = true;
+            *clip_culled = true;
+            image::push_shape_image(out, img, ctx, images, needs_images);
+            true
         }
         Op::Tris(tris) => {
             let crate::shape::TrisOp { points, colors } = tris.as_ref();
@@ -560,12 +577,13 @@ fn resolve_rect_edges(rect: &[f32; 4], origin: [f32; 2], k: [f32; 2], rect_snap:
 #[doc(hidden)] pub const MAX_RETAINED_SOLID_VERTS: usize = 8192;
 const ACTIVE_TRIM_SOLID_VERTS: usize = 2048;
 
-#[doc(hidden)] pub fn begin_stroke_frame() { stroke::begin_stroke_frame(); mask::begin_mask_frame(); }
-#[doc(hidden)] pub fn end_stroke_frame() { stroke::end_stroke_frame(); mask::end_mask_frame(); }
+#[doc(hidden)] pub fn begin_stroke_frame() { stroke::begin_stroke_frame(); mask::begin_mask_frame(); image::begin_image_frame(); }
+#[doc(hidden)] pub fn end_stroke_frame() { stroke::end_stroke_frame(); mask::end_mask_frame(); image::end_image_frame(); }
 
 #[doc(hidden)] pub fn clear_stroke_cache() {
     stroke::clear_stroke_cache();
     mask::clear_mask_cache();
+    image::clear_image_cache();
     crate::shape::clear_stroke_scratch();
     gradient::clear_gradient_scratch();
     SOLID_VERTS_SCRATCH.with(|c| { if let Ok(mut v) = c.try_borrow_mut() { *v = Vec::new(); } });
@@ -574,6 +592,7 @@ const ACTIVE_TRIM_SOLID_VERTS: usize = 2048;
 #[doc(hidden)] pub fn trim_stroke_cache() {
     stroke::trim_stroke_cache();
     mask::trim_mask_cache();
+    image::trim_image_cache();
     crate::shape::trim_stroke_scratch();
     gradient::clear_gradient_scratch();
     SOLID_VERTS_SCRATCH.with(|c| {

@@ -374,6 +374,16 @@ impl PaintContentShapeCoreExt for RuntimeCore {
                         self.paint.cache_pixels.unready = true;
                     }
                 }
+                if self.paint.spatial.has_open()
+                    && self.instances[shape_start as usize..].iter().any(|q| q.kind() == Some(crate::render::Kind::Layer))
+                {
+                    #[cfg(debug_assertions)]
+                    self.paint.spatial.mark_active_spilled_for(node_id, "shape opacity group");
+                    #[cfg(not(debug_assertions))]
+                    self.paint.spatial.mark_active_spilled();
+                    #[cfg(any(feature = "retained-paint", test, feature = "test-helpers"))]
+                    if self.paint.spatial.needs_retry { self.paint.keep.or_insert().recording = false; }
+                }
                 if flags.unquantized_tri {
                     self.paint.keep.or_insert().node_unquantized_tri = true;
                 }
@@ -506,8 +516,10 @@ impl PaintContentShapeCoreExt for RuntimeCore {
                 };
                 let cx = crop[0] * iw;
                 let cy = crop[1] * ih;
+                let eps_x = (iw * f32::EPSILON).max(1e-4);
+                let eps_y = (ih * f32::EPSILON).max(1e-4);
                 let (border, wrap_param, uv) =
-                    if !is_wrap && ((cx - cx.round()).abs() > 1e-4 || (cy - cy.round()).abs() > 1e-4) {
+                    if !is_wrap && ((cx - cx.round()).abs() > eps_x || (cy - cy.round()).abs() > eps_y) {
                         // Both the GPU shader and CPU painter truncate `uv.xy` to a whole texel.
                         // Route sub-texel crops through `IMAGE_WRAP_EXTEND` with the full image's
                         // placed rect in `border` so sampling starts at the exact fractional crop

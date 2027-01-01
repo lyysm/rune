@@ -135,6 +135,8 @@ pub mod runtime {
                 mod group_paint_tests;
                 #[path = "paint/build/hover_radius_tests.rs"]
                 mod hover_radius_tests;
+                #[path = "paint/build/promotion_tests.rs"]
+                mod promotion_tests;
                 #[path = "paint/build/shadow_outside_tests.rs"]
                 mod shadow_outside_tests;
                 #[path = "paint/build/slant_tests.rs"]
@@ -516,6 +518,8 @@ pub mod runtime {
                 mod contain_tests;
                 #[path = "paint/shift/fade_tests.rs"]
                 mod fade_tests;
+                #[path = "paint/shift/fade_text_hit_tests.rs"]
+                mod fade_text_hit_tests;
                 #[path = "paint/shift/fling_virtual_tests.rs"]
                 mod fling_virtual_tests;
                 #[path = "paint/shift/hidden_hover_tests.rs"]

@@ -173,7 +173,11 @@ impl Host {
             let host = &mut self.app.rt_mut().host;
             (host.window_transparent_request.take(), host.window_backdrop_request.take())
         };
-        match plan_tx_appearance(transparent, backdrop) {
+        let plan = plan_tx_appearance(transparent, backdrop);
+        if !matches!(plan, TxAppearancePlan::None) {
+            self.revoke_stall_present();
+        }
+        match plan {
             TxAppearancePlan::None => {}
             TxAppearancePlan::TransparentOnly(on) => self.set_window_transparent(event_loop, on),
             TxAppearancePlan::BackdropOnly(b) => self.set_window_backdrop(event_loop, b),
@@ -565,7 +569,9 @@ impl Host {
         self.app.popup_cancel(&mut self.popup);
         self.app.file_dialog_cancel(&mut self.file_dialog);
         self.app.share_cancel();
+        self.app.auth_session_cancel();
         self.app.user_presence_cancel();
+        self.app.payment_cancel();
         self.app.frame_capture_cancel(crate::CaptureError::WindowClosed);
         self.cancel_window_after_presented();
         self.app.rt_mut().cancel_pointer();

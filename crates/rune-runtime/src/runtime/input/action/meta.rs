@@ -16,6 +16,7 @@ use super::*;
     Some(match action {
         Action::WindowFocus(_) => "on_window_focus",
         Action::AnimComplete { .. } => "on_anim_complete",
+        Action::SequenceEnd(..) => "on_sequence_end",
         Action::DrawnLayout(..) => "on_drawn_layout_tx",
         Action::Visible(..) | Action::VisibleGone(..) => "on_visible",
         Action::Intersection(..) => "on_intersection",
@@ -124,6 +125,7 @@ use super::*;
             .map(types::NodePath::as_str),
         Action::Gesture(chain, _) => chain.first().map(types::NodePath::as_str),
         Action::AnimComplete { path, .. } => path.as_deref(),
+        Action::SequenceEnd(path, _) => Some(path.as_str()),
         Action::Touch(ev) => ev.path(),
         Action::GestureArena(ev) => Some(&ev.path),
         _ => None,
@@ -172,7 +174,9 @@ use super::*;
         Action::CopyImageDone(..) => "a `copy_image_then` callback",
         Action::FileDialog(..) => "a file dialog callback",
         Action::Shared(..) => "a `share` callback",
+        Action::AuthSession(..) => "an `open_auth` callback",
         Action::UserPresence(..) => "a `request_user_presence` callback",
+        Action::Payment(..) => "a `pay` callback",
         Action::UrlOpened(..) => "an `open_url_then` callback",
         Action::OpenWithDone(..) => "an `open_paths_with` callback",
         Action::Trashed(..) => "a `trash_paths` callback",
@@ -199,6 +203,7 @@ use super::*;
         | Action::MiddlePress(..)
         | Action::ModifiedPress(..)
         | Action::AnimComplete { .. }
+        | Action::SequenceEnd(..)
         | Action::AnyPress(..)
         | Action::PressWithin(..)
         | Action::Link(..)

@@ -701,7 +701,7 @@ impl RuntimeCore {
         let starts_gesture = !self.pointer.any_button_down() && !self.pointer.captured();
         self.pointer.note_button_down(button);
         self.queue_press_finish_ime();
-        if self.pointer.autoscroll_press(button) { let _ = self.disarm_space_for_pointer(None); self.pointer.clear_press_clicks(); self.pointer.pos = Some((x, y)); return; }
+        if self.finish_autoscroll_press(button, x, y, false, starts_gesture) { return; }
         if self.pointer.press.is_held() { self.pointer.clear_press_clicks(); return; }
         let activation = Some(self.classify_mouse_press());
         let prev_pos = self.pointer.pos;
@@ -738,7 +738,7 @@ impl RuntimeCore {
             }
             return;
         };
-        let now = self.now_clock();
+        let now = self.input_clock();
         let path = self.tree.node(i).path.clone();
         let clicks = self.pointer.press_click(&path, button, now, (x, y), self.double_click_interval, false);
         let d = self.down_drag(i, x, y, clicks, false);

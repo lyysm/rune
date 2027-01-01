@@ -147,6 +147,8 @@ impl OverlayCore {
             last_pointer: None,
             position_owner: input::PositionOwner::Managed,
             pointer_owner: pointer_inject::PointerOwnership::Idle,
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+            layer_pointer_telemetry: None,
             prewarm_effects: crate::PrewarmEffects::NONE,
             prewarm_shaders: Vec::new(),
             terminal_loss: crate::render::loss_latch::TerminalLoss::new(
@@ -161,6 +163,7 @@ impl OverlayCore {
             vsync: true,
             present_mode: None,
             retain_large_damage: false,
+            layer_cache_budget: None,
             keyboard_dispatch: crate::KeyboardDispatch::Batched,
             pointer_dispatch: crate::PointerDispatch::Batched,
             frame_hold: Default::default(),
@@ -172,6 +175,7 @@ impl OverlayCore {
             #[cfg(target_os = "windows")]
             cpu: None,
             last_work_area: None,
+            pending_scale: None,
             pending_layer: layer_configure::PendingLayer::default(),
             wayland_resize: sizing::WaylandResize::Ready,
             staged_layer_deadline: None,

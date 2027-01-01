@@ -65,9 +65,11 @@ pub use app_args::{
     RELAUNCH_DROPS, extra_args, is_headless, set_app_id, set_extra_args, without_relaunch_drops,
 };
 pub use chrome_spec::Chrome;
+pub use observability::StallReport;
 pub use crash::{
-    CrashFrame, CrashKind, CrashReport, MAX_CRASH_REPORTS, take_crash_reports,
-    take_crash_reports_in,
+    CrashFrame, CrashKind, CrashReport, MAX_CRASH_REPORTS, PendingCrashReport,
+    acknowledge_crash_report, acknowledge_crash_report_in, peek_crash_reports,
+    peek_crash_reports_in, take_crash_reports, take_crash_reports_in,
 };
 pub use frame_sink::{
     CaptureEncode, CapturedFrame, CapturedGpuFrame, FnFrameSink, FrameSink, GpuFrameRequest,
@@ -116,6 +118,7 @@ use app_args::{app_id_in, set_app_id_in};
 #[doc(hidden)] pub use web_island::RedrawKey;
 #[cfg(any(all(target_arch = "wasm32", target_os = "unknown"), test, feature = "test-hooks"))] #[doc(hidden)] pub use web_island::{WebWindowEventTarget, classify_web_window_event};
 #[doc(hidden)] pub use config::{ambient_period_from_fps, normalize_wheel_line, OnFrameLanded, RuntimeConfig};
+pub use config::SharedPopupHost;
 #[cfg(any(debug_assertions, test, feature = "test-hooks"))]
 #[doc(hidden)] pub use dev_state::DevState;
 #[doc(hidden)] pub use hooks::TurnScope;
@@ -248,6 +251,9 @@ pub struct App<S: 'static> {
     #[doc(hidden)] pub observability: crate::frame::stage::WindowObservability,
     #[cfg_attr(any(target_arch = "wasm32", target_os = "ios", target_os = "android"), allow(dead_code))]
     #[doc(hidden)] pub stall_watchdog: Option<std::time::Duration>,
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(any(target_os = "ios", target_os = "android"), allow(dead_code))]
+    #[doc(hidden)] pub on_stall: Option<crate::watchdog::OnStall>,
     #[cfg_attr(not(any(target_os = "macos", test, feature = "test-hooks")), allow(dead_code))]
     #[doc(hidden)] pub ambient_period: Option<std::time::Duration>,
     #[cfg_attr(not(any(target_os = "macos", test, feature = "test-hooks")), allow(dead_code))]
@@ -288,6 +294,8 @@ pub struct App<S: 'static> {
     #[doc(hidden)] pub present_mode: Option<rune_gpu::PresentMode>,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     #[doc(hidden)] pub retain_large_damage: bool,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[doc(hidden)] pub layer_cache_budget: Option<u64>,
     #[doc(hidden)] pub gpu: Option<crate::render::Gpu>,
     #[doc(hidden)] pub compositor: Option<Box<dyn crate::compose::Compositor<S>>>,
     #[doc(hidden)] pub window_options: crate::WindowOptions,
@@ -431,6 +439,8 @@ impl<S: 'static> App<S> {
             on_frame_drawn: None,
             observability: crate::frame::stage::WindowObservability::default(),
             stall_watchdog: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            on_stall: None,
             ambient_period: None,
             unfocused_period: None,
             layout_seed: None,
@@ -455,6 +465,7 @@ impl<S: 'static> App<S> {
             vsync: true,
             present_mode: None,
             retain_large_damage: false,
+            layer_cache_budget: None,
             gpu: None,
             compositor: None,
             window_options: crate::WindowOptions::default(),
@@ -620,8 +631,9 @@ impl<S: 'static> App<S> {
     /// Closing the secondary window drops only that window without dropping `S` or closing the
     /// primary window (so it can be opened again later with [`Tx::open_shared_window`] or
     /// [`AppHandle::open_shared_window`]); opt into hide-on-close with
-    /// [`SharedWindowSpec::keep_running`](crate::SharedWindowSpec::keep_running). It never keeps
-    /// the app running alone.
+    /// [`SharedWindowSpec::keep_running`](crate::SharedWindowSpec::keep_running). It does not
+    /// keep the app running alone unless
+    /// [`SharedWindowSpec::keep_app_alive`](crate::SharedWindowSpec::keep_app_alive) is set.
     pub fn shared_window(&mut self, spec: crate::SharedWindowSpec<S>) -> crate::WindowHandle {
         let shared_state = self
             .shared_state

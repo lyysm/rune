@@ -123,13 +123,13 @@ pub(super) fn finish_versioned_shape_slot_cold(
             srgb: rt.paint.srgb_blend, painted: true,
             rel_inst: [p.abs_inst[0] - rec_inst0, p.abs_inst[1] - rec_inst0],
             had_overlaps: p.had_overlaps, isolate_sensitive, in_open_layer,
-            in_open_cycle, in_retained_capture, emit: p.emit, post,
+            turned_splice_ok: false, in_open_cycle, in_retained_capture, emit: p.emit, post,
         },
         _ => VersionedShapeSlot {
             epoch: node_epoch, inh: rec_inh, scale_bits: rt.env.scale.to_bits(),
             srgb: rt.paint.srgb_blend, painted: false, rel_inst: [0, 0],
             had_overlaps: false, isolate_sensitive, in_open_layer,
-            in_open_cycle, in_retained_capture,
+            turned_splice_ok: false, in_open_cycle, in_retained_capture,
             emit: ShapeEmitArgs::default(), post: ShapePostArgs::default(),
         },
     };
@@ -221,7 +221,7 @@ pub(super) fn plan_dirty_shape_node(
     let scratch_end = bufs.scratch.len();
     let has_outline_glyph = bufs.scratch[scratch_start..scratch_end].iter()
         .any(|q| q.kind() == Some(crate::render::Kind::Glyph) && q.radii[3] > 0.0);
-    if has_outline_glyph || scratch_end - scratch_start != old_len { recycle_staged_shape(&mut bufs.spares, n.id, new_shape); return None; }
+    if shape_flags.needs_images || has_outline_glyph || scratch_end - scratch_start != old_len { recycle_staged_shape(&mut bufs.spares, n.id, new_shape); return None; }
     apply_shape_post(&mut bufs.scratch[scratch_start..scratch_end], &slot.post, ctx.srgb);
     if slice_overlaps_host_dot_cycles(&bufs.scratch[scratch_start..scratch_end], rt.paint.host_dot_cycles())
         || slice_overlaps_host_carets(&bufs.scratch[scratch_start..scratch_end], rt.paint.host_carets())

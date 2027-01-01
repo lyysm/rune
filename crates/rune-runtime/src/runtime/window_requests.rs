@@ -223,6 +223,12 @@ use presentation::FitHold;
     #[doc(hidden)] pub defer_open_urls: bool,
     /// External links queued for the Wayland window host to launch once `defer_open_urls` is set.
     pending_open_urls: Vec<crate::open_url::Link>,
+    /// Local path requests queued for the Wayland window host to launch once `defer_open_urls` is set.
+    #[cfg(all(feature = "desktop-shell", not(target_arch = "wasm32")))]
+    pub(crate) pending_open_paths: Vec<crate::open_path::PathRequest>,
+    /// In-flight off-thread `Tx::open_url_then` callbacks awaiting their launcher outcome.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) open_url_pending: rune_el::open_url::OpenUrlPending,
     /// True when at least one external link was refused during an offscreen turn.
     offscreen_urls_refused: bool,
     /// `Tx::open_url_then` callbacks refused during an offscreen turn, drained inside the same turn.
@@ -310,6 +316,11 @@ use presentation::FitHold;
     #[doc(hidden)] pub share_sheets: bool,
     /// The system share sheet asked for (`Tx::share`) and not yet answered.
     #[doc(hidden)] pub sharing: rune_el::runtime_pods::share::Sharing,
+    /// True when the embedding host presents in-app auth sessions itself rather than refusing them.
+    #[cfg_attr(not(any(any(test, feature = "test-helpers"), target_os = "ios", target_os = "android")), allow(dead_code))]
+    #[doc(hidden)] pub auth_session_host: bool,
+    /// The in-app authentication session asked for (`Tx::open_auth`) and not yet answered.
+    #[doc(hidden)] pub auth_sessions: rune_el::runtime_pods::auth_session::AuthSessions,
     /// True when the embedding host presents user-presence prompts itself rather than refusing them.
     #[cfg_attr(not(any(any(test, feature = "test-helpers"), target_os = "android")), allow(dead_code))]
     #[doc(hidden)] pub user_presence_host: bool,
@@ -318,6 +329,10 @@ use presentation::FitHold;
     #[doc(hidden)] pub window_motion_moving: bool,
     /// The user-presence request (`Tx::request_user_presence`) and id-fenced callbacks.
     #[doc(hidden)] pub user_presence: crate::user_presence::Presence,
+    /// True when the embedding host presents payment sheets (`Tx::pay`) itself.
+    #[doc(hidden)] pub payment_host: bool,
+    /// The payment sheet request (`Tx::pay`) and id-fenced callbacks.
+    #[doc(hidden)] pub payments: crate::pay::Payments,
     /// Pending frame capture requests and callbacks (`Tx::capture_frame`).
     #[doc(hidden)] pub frame_captures: crate::frame::capture::CaptureQueue,
     #[doc(hidden)] pub after_presented: crate::frame::after_presented::AfterPresentedQueue,
@@ -497,6 +512,10 @@ impl HostState {
             open_urls_natively: false,
             defer_open_urls: false,
             pending_open_urls: Vec::new(),
+            #[cfg(all(feature = "desktop-shell", not(target_arch = "wasm32")))]
+            pending_open_paths: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            open_url_pending: Default::default(),
             offscreen_urls_refused: false,
             offscreen_url_refusals: Vec::new(),
             offscreen_file_dialog_refusals: Vec::new(),
@@ -537,9 +556,13 @@ impl HostState {
             next_file_dialog: 0,
             share_sheets: false,
             sharing: Default::default(),
+            auth_session_host: false,
+            auth_sessions: Default::default(),
             user_presence_host: false,
             window_motion_moving: false,
             user_presence: Default::default(),
+            payment_host: false,
+            payments: Default::default(),
             frame_captures: Default::default(),
             after_presented: Default::default(),
             subtree_captures: Default::default(),

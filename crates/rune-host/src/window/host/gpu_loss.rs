@@ -202,7 +202,9 @@ impl Host {
         self.app.popup_cancel(&mut self.popup);
         self.app.file_dialog_cancel(&mut self.file_dialog);
         self.app.share_cancel();
+        self.app.auth_session_cancel();
         self.app.user_presence_cancel();
+        self.app.payment_cancel();
         self.app.frame_capture_cancel(crate::CaptureError::DeviceLost);
         self.cancel_window_after_presented();
         self.app.rt_mut().cancel_pointer();
@@ -348,6 +350,7 @@ impl Host {
             vsync: self.vsync,
             present_mode: self.present_mode,
             retain_large_damage: self.retain_large_damage,
+            layer_cache_budget: self.layer_cache_budget,
             frame_latency: crate::window::window_frame_latency(self.frame_latency, &window),
             prewarm_effects: self.prewarm_effects,
             prewarm_shaders: &prewarm_shaders,

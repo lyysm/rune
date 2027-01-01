@@ -553,6 +553,9 @@ impl Backing {
     #[doc(hidden)] pub position_owner: input::PositionOwner,
     /// Interleaving ownership between native OS pointer events and `OverlayHandle::send_pointer`.
     #[doc(hidden)] pub pointer_owner: pointer_inject::PointerOwnership,
+    /// Scoped `tablet-v2` stylus telemetry active for the current layer-shell pointer batch.
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    #[doc(hidden)] pub layer_pointer_telemetry: Option<crate::el::PointerTelemetry>,
     /// The effect pipelines this overlay's renderer compiles ahead of their first use.
     #[doc(hidden)] pub prewarm_effects: crate::PrewarmEffects,
     /// Custom element shaders this overlay's renderer compiles ahead of their first use.
@@ -574,6 +577,8 @@ impl Backing {
     #[doc(hidden)] pub present_mode: Option<rune_gpu::PresentMode>,
     /// `OverlaySpec::retain_large_damage`, read when the surface is made.
     #[doc(hidden)] pub retain_large_damage: bool,
+    /// `OverlaySpec::layer_cache_budget`, read when the surface is made.
+    #[doc(hidden)] pub layer_cache_budget: Option<u64>,
     /// `OverlaySpec::keyboard_dispatch`.
     #[doc(hidden)] pub keyboard_dispatch: crate::KeyboardDispatch,
     /// `OverlaySpec::pointer_dispatch`.
@@ -594,6 +599,8 @@ impl Backing {
     #[doc(hidden)] pub cpu: Option<cpu::CpuOverlay>,
     /// Last resolved logical work area `(w, h)` of the overlay's target display.
     #[doc(hidden)] pub last_work_area: Option<(f32, f32)>,
+    /// Backing scale delivered by `ScaleFactorChanged` while hidden, applied on the next show.
+    #[doc(hidden)] pub pending_scale: Option<f32>,
     /// Wayland layer-shell non-blocking initial-configure state machine and pending surface.
     #[doc(hidden)] pub pending_layer: layer_configure::PendingLayer,
     /// Wayland layer-shell async resize configure state machine.

@@ -256,12 +256,45 @@ unsafe fn create_simple_ic(xlib: &XlibFfi, im: XIM, window: u32, style: XIMStyle
     }
 }
 
+/// Whether an [`ImeContext`]'s `XIC` can stay alive across `set_ime_allowed(false/true)` toggles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IcStyleKind {
+    /// Created with `none_style` while IME was disabled and distinct from `preedit_style` (or
+    /// missing `XIMPreeditCallbacks`); must be recreated when IME is enabled.
+    DisabledOnly,
+    /// Created with an IME-capable non-callback style (such as `XIMPreeditNothing |
+    /// XIMStatusNothing` when the IM omits `XIMPreeditCallbacks`, or after callback-IC fallback).
+    SimpleIme,
+    /// Created with `XIMPreeditCallbacks` and owned `PreeditClientData`.
+    PreeditCallbacks,
+}
+
+/// Action `XimManager::set_ime_allowed` takes for an existing live [`ImeContext`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AllowTransition {
+    /// Permission already matches the context's current state.
+    Unchanged,
+    /// Keep the existing `XIC` alive (reset and unfocus on disable; refocus on enable).
+    Reuse,
+    /// Destroy the existing `XIC` and create a new one with `preedit_style`.
+    Recreate,
+}
+
+#[inline]
+const fn simple_ic_is_ime_capable(
+    allowed: bool,
+    preedit_style: XIMStyle,
+    none_style: XIMStyle,
+) -> bool {
+    allowed || (none_style == preedit_style && (preedit_style & XIMPreeditCallbacks) == 0)
+}
+
 /// Owned per-window XIM input context (`XIC`).
 pub(crate) struct ImeContext {
     pub(crate) ic: XIC,
     pub(crate) spot: XPoint,
     pub(crate) allowed: bool,
-    has_preedit_style: bool,
+    style_kind: IcStyleKind,
     _client_data: Option<OwnedClientData>,
 }
 
@@ -275,13 +308,13 @@ impl ImeContext {
         none_style: XIMStyle,
         sender: Sender<(u32, ImeEvent)>,
     ) -> Option<Self> {
-        let want_preedit = allowed && (style & XIMPreeditCallbacks) != 0;
         let simple_style = if allowed { style } else { none_style };
 
         Self::new_with(
             window,
             allowed,
-            want_preedit,
+            style,
+            none_style,
             sender,
             |client_ptr| {
                 let mut start_cb =
@@ -342,25 +375,32 @@ impl ImeContext {
     fn new_with(
         window: u32,
         allowed: bool,
-        want_preedit: bool,
+        preedit_style: XIMStyle,
+        none_style: XIMStyle,
         sender: Sender<(u32, ImeEvent)>,
         create_preedit_ic: impl FnOnce(XPointer) -> XIC,
         create_simple: impl FnOnce(bool) -> XIC,
     ) -> Option<Self> {
-        let (ic, has_preedit_style, client_data) = if want_preedit {
+        let want_preedit = allowed && (preedit_style & XIMPreeditCallbacks) != 0;
+        let (ic, style_kind, client_data) = if want_preedit {
             let client_data =
                 OwnedClientData::new(PreeditClientData { window, sender, text: Vec::new() });
             let preedit_ic = create_preedit_ic(client_data.as_xpointer());
             if !preedit_ic.is_null() {
-                (preedit_ic, true, Some(client_data))
+                (preedit_ic, IcStyleKind::PreeditCallbacks, Some(client_data))
             } else {
                 drop(client_data);
                 let fallback_ic = create_simple(true);
-                (fallback_ic, false, None)
+                (fallback_ic, IcStyleKind::SimpleIme, None)
             }
         } else {
             let simple_ic = create_simple(false);
-            (simple_ic, false, None)
+            let kind = if simple_ic_is_ime_capable(allowed, preedit_style, none_style) {
+                IcStyleKind::SimpleIme
+            } else {
+                IcStyleKind::DisabledOnly
+            };
+            (simple_ic, kind, None)
         };
 
         if ic.is_null() {
@@ -370,7 +410,7 @@ impl ImeContext {
             ic,
             spot: XPoint { x: 0, y: 0 },
             allowed,
-            has_preedit_style,
+            style_kind,
             _client_data: client_data,
         })
     }
@@ -380,9 +420,24 @@ impl ImeContext {
         self.allowed
     }
 
+    /// Selects whether toggling IME permission to `allowed` is a no-op, can reuse this `XIC` in
+    /// place (preserving per-IC input-method state in servers such as `fcitx5` even when
+    /// `XIMPreeditCallbacks` is not advertised), or must recreate it from a disabled-only style.
+    #[inline]
+    pub(super) fn allow_transition(&self, allowed: bool) -> AllowTransition {
+        if allowed == self.allowed {
+            AllowTransition::Unchanged
+        } else if matches!(self.style_kind, IcStyleKind::DisabledOnly) {
+            AllowTransition::Recreate
+        } else {
+            AllowTransition::Reuse
+        }
+    }
+
+    #[cfg(test)]
     #[inline]
     pub(crate) fn has_preedit_style(&self) -> bool {
-        self.has_preedit_style
+        matches!(self.style_kind, IcStyleKind::PreeditCallbacks)
     }
 
     #[inline]
@@ -436,27 +491,57 @@ impl ImeContext {
     }
 
     pub(crate) fn lookup_utf8(&self, xlib: &XlibFfi, key_ev: &mut XKeyEvent) -> String {
-        let mut buf = [0u8; 256];
-        let mut keysym: ffi::KeySym = 0;
-        let mut status: ffi::Status = 0;
-        // SAFETY: `self.ic` is live and `buf` has 256 writable bytes.
-        let len = unsafe {
-            (xlib.Xutf8LookupString)(
-                self.ic,
-                key_ev,
-                buf.as_mut_ptr().cast::<c_char>(),
-                buf.len() as c_int,
-                &mut keysym,
-                &mut status,
-            )
-        };
-        if len > 0 && (status == ffi::XLookupChars || status == ffi::XLookupBoth) {
-            let n = (len as usize).min(buf.len());
-            String::from_utf8_lossy(&buf[..n]).into_owned()
-        } else {
-            String::new()
+        lookup_utf8_with(|buf| {
+            let mut keysym: ffi::KeySym = 0;
+            let mut status: ffi::Status = 0;
+            // SAFETY: `self.ic` is live and `buf` is writable for `buf.len()` bytes (bounded by
+            // `MAX_XIM_COMMIT_BYTES`, well within `c_int::MAX`).
+            let len = unsafe {
+                (xlib.Xutf8LookupString)(
+                    self.ic,
+                    key_ev,
+                    buf.as_mut_ptr().cast::<c_char>(),
+                    buf.len() as c_int,
+                    &mut keysym,
+                    &mut status,
+                )
+            };
+            (len, status)
+        })
+    }
+}
+
+/// Upper bound on the retry buffer allocated when `Xutf8LookupString` reports `XBufferOverflow`.
+const MAX_XIM_COMMIT_BYTES: usize = 1024 * 1024;
+
+fn decode_lookup_result(buf: &[u8], len: c_int, status: ffi::Status) -> String {
+    if len > 0 && (status == ffi::XLookupChars || status == ffi::XLookupBoth) {
+        let n = (len as usize).min(buf.len());
+        String::from_utf8_lossy(&buf[..n]).into_owned()
+    } else {
+        crate::diag_log!(
+            warn,
+            "X11 XIM: Xutf8LookupString returned no text (status={status}, len={len})"
+        );
+        String::new()
+    }
+}
+
+/// Calls an `Xutf8LookupString`-shaped lookup into a 256-byte stack buffer, retrying once on
+/// `XBufferOverflow` so commits larger than 256 bytes are neither dropped nor left stranded at
+/// the head of libX11's `commit_info` list.
+fn lookup_utf8_with(mut lookup: impl FnMut(&mut [u8]) -> (c_int, ffi::Status)) -> String {
+    let mut buf = [0u8; 256];
+    let (len, status) = lookup(&mut buf);
+    if status == ffi::XBufferOverflow && len > 0 {
+        let needed = len as usize;
+        if needed <= MAX_XIM_COMMIT_BYTES {
+            let mut heap = vec![0u8; needed];
+            let (len2, status2) = lookup(&mut heap);
+            return decode_lookup_result(&heap, len2, status2);
         }
     }
+    decode_lookup_result(&buf, len, status)
 }
 
 #[cfg(test)]

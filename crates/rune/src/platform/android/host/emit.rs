@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use rune_core::android_ffi::{JNI_FALSE, JNIEnv, jboolean, jint, jlong, jmethodID, jobject, jvalue};
 
 use crate::platform::android::bridge::{
-    self, LocalRef, call_float_0, call_void_0, call_void_int, call_void_long, jni_clear_exception,
+    self, LocalRef, call_float_0, call_void_0, call_void_long, jni_clear_exception,
     jni_delete_global_ref,
 };
 use crate::platform::android::document;
@@ -17,7 +17,7 @@ use crate::platform::android::haptics;
 use crate::platform::android::machine::{self, Effect, Event, Surface};
 use crate::platform::android::picker::{PickAnswer, PickRequest, PickStep};
 use crate::platform::android::presence::{PresenceRequest, PresenceStep};
-use crate::platform::android::presence_jni;
+use crate::platform::android::{pay_jni, presence_jni};
 use crate::platform::android::selection::{self, Presentation};
 use crate::platform::android::selection_jni;
 use crate::platform::android::share::{self, ShareRequest};
@@ -191,6 +191,7 @@ pub(super) fn dispatch_with_target(
     let mut pending_exclude_from_capture: Option<(LocalRef, jmethodID, bool)> = None;
     let mut pending_translucent: Option<(LocalRef, jmethodID, bool)> = None;
     let mut pending_pointer_icon: Option<(LocalRef, jmethodID, i32)> = None;
+    let mut pending_pointer_capture: Option<(LocalRef, jmethodID, bool)> = None;
     let mut pending_back_intercept: Option<(LocalRef, jmethodID, bool)> = None;
     let mut pending_device_signals: Option<(LocalRef, jmethodID, i32)> = None;
     let mut pending_color_scheme: Option<(LocalRef, jmethodID, i32)> = None;
@@ -199,6 +200,8 @@ pub(super) fn dispatch_with_target(
     let mut pending_picks: Vec<(Arc<Mutex<Option<ViewBridge>>>, PickRequest)> = Vec::new();
     let mut pending_presences: Vec<(Arc<Mutex<Option<ViewBridge>>>, PresenceRequest)> = Vec::new();
     let mut pending_shares: Vec<(Arc<Mutex<Option<ViewBridge>>>, ShareRequest)> = Vec::new();
+    let mut pending_auth = None;
+    let mut pending_payments = Vec::new();
     let mut shutdown_bridge = ShutdownBridgeGuard { env, bridge: None };
     let mut pending_ui: Option<(Arc<Mutex<Option<ViewBridge>>>, f32, Presentation)> = None;
     #[cfg(feature = "accessibility")]
@@ -316,6 +319,7 @@ pub(super) fn dispatch_with_target(
                     // SAFETY: `env` is the UI thread's valid `JNIEnv*`.
                     unsafe { cancel_a11y_wake(env, host) };
                     let _ = host.stack.take_haptics();
+                    let _ = host.stack.pointer_capture_changed(false);
                     if let Some(surface) = &mut host.surface { surface.detach_surface(); }
                     host.release_native_window();
                     host.stack.render_fallback.on_surface_destroyed();
@@ -347,27 +351,23 @@ pub(super) fn dispatch_with_target(
                 Effect::SetTouchControls(touch) => host.stack.set_touch_controls(touch),
                 Effect::SetTouchLongPress(secs) => host.stack.set_touch_long_press(secs),
                 Effect::Touch(touch) => host.dispatch_touch_with_perf(touch),
-                Effect::PointerHover { x, y, telemetry } => {
-                    host.stack.pointer_hover(x, y, telemetry);
-                }
-                Effect::PointerMove { x, y, telemetry } => {
-                    host.stack.pointer_move(x, y, telemetry);
-                }
+                Effect::PointerHover { x, y, telemetry } => host.stack.pointer_hover(x, y, telemetry),
+                Effect::PointerMove { x, y, telemetry } => host.stack.pointer_move(x, y, telemetry),
                 Effect::PointerButton { x, y, button, pressed, telemetry } => {
                     if pressed {
                         host.perf_hint.on_gesture_wake(crate::time::now(), host.present_worker_tid());
                     }
                     host.stack.mouse_button(x, y, button, pressed, telemetry);
                 }
-                Effect::PointerCancel => {
-                    host.stack.cancel_pointer();
-                }
-                Effect::PointerLeave => {
-                    host.stack.pointer_leave();
-                }
+                Effect::PointerCancel => host.stack.cancel_pointer(),
+                Effect::PointerLeave => host.stack.pointer_leave(),
                 Effect::Wheel(wheel) => {
                     host.perf_hint.on_gesture_wake(crate::time::now(), host.present_worker_tid());
                     host.stack.wheel(wheel);
+                }
+                Effect::PointerMotion { dx, dy } => host.stack.pointer_motion(dx, dy),
+                Effect::PointerCaptureChanged(captured) => {
+                    let _ = host.stack.pointer_capture_changed(captured);
                 }
                 Effect::DispatchBack => {
                     let consumed = host.stack.handle_back() == BackOutcome::Consumed;
@@ -537,9 +537,11 @@ pub(super) fn dispatch_with_target(
                         if let PresenceStep::Start(req) = presence_step {
                             pending_presences.push((Arc::clone(&host.bridge), req));
                         }
-                        if let Some(req) = share_req {
-                            pending_shares.push((Arc::clone(&host.bridge), req));
+                        if let Some(req) = share_req { pending_shares.push((Arc::clone(&host.bridge), req)); }
+                        if pending_auth.is_none() {
+                            pending_auth = host.stack.take_auth_session().map(|s| (Arc::clone(&host.bridge), s));
                         }
+                        if let Some(plan) = host.stack.take_pending_payment(&mut needs_redraw) { pending_payments.push((Arc::clone(&host.bridge), plan)); }
                         let now = host.now_secs();
                         let snap = host.stack.selection_snapshot();
                         let menu = host.stack.take_text_menu(snap.is_some_and(|s| s.can_select_all));
@@ -678,17 +680,17 @@ pub(super) fn dispatch_with_target(
             }
         }
         if !shutdown && !host.state.detached {
-            if pending_exclude_from_capture.is_none() {
-                pending_exclude_from_capture = host.take_exclude_from_capture_sync(env);
-            }
+            if pending_exclude_from_capture.is_none() { pending_exclude_from_capture = host.take_exclude_from_capture_sync(env); }
             pending_translucent = host.take_surface_translucent_sync(env);
             pending_pointer_icon = host.take_pointer_icon_sync(env);
+            pending_pointer_capture = host.take_pointer_capture_sync(env);
             pending_back_intercept = host.take_back_gesture_intercept_sync(env);
             pending_device_signals = host.take_device_signals_sync(env);
             pending_color_scheme = host.take_color_scheme_sync(env);
-            if pending_render_error.is_none() {
-                pending_render_error = host.take_render_error_notify(env);
-            }
+            if pending_render_error.is_none() { pending_render_error = host.take_render_error_notify(env); }
+            let scale = host.current_scale();
+            // SAFETY: `env` is the UI thread's valid `JNIEnv*`.
+            unsafe { pending_ime.record_dismiss_from_stack(env, &host.bridge, &mut host.stack, scale) };
         }
         if shutdown {
             shutdown_bridge.bridge = host.take_bridge_for_shutdown(env);
@@ -708,9 +710,8 @@ pub(super) fn dispatch_with_target(
         super::first_frame::invoke_first_frame_presented(env, pending_first_frame);
         super::render_error::invoke_render_error(env, pending_render_error);
         super::apply_bool_sync(env, pending_translucent);
-        if let Some((obj, method, icon_type)) = pending_pointer_icon {
-            call_void_int(env, obj.obj(), method, icon_type);
-        }
+        super::apply_int_sync(env, pending_pointer_icon);
+        super::apply_bool_sync(env, pending_pointer_capture);
         super::apply_bool_sync(env, pending_back_intercept);
         super::apply_int_sync(env, pending_device_signals);
         super::apply_int_sync(env, pending_color_scheme);
@@ -758,6 +759,10 @@ pub(super) fn dispatch_with_target(
             deliver_share_result_from_jni(env, ptr::null_mut(), id, Err(err));
         }
     }
+    if let Some((bridge, shown)) = pending_auth {
+        crate::platform::android::auth::jni::start_auth_session(env, &bridge, shown);
+    }
+    pay_jni::flush_pending(env, pending_payments);
     consumed_back
 }
 

@@ -26,7 +26,7 @@ use rune_core::time::Instant;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-fn wake_owner(weak: &Weak<Shared>, kind: Kind) {
+pub(super) fn wake_owner(weak: &Weak<Shared>, kind: Kind) {
     let Some(shared) = weak.upgrade() else { return };
     match kind {
         Kind::Video => shared.wake_windows(),
@@ -34,7 +34,7 @@ fn wake_owner(weak: &Weak<Shared>, kind: Kind) {
     }
 }
 
-fn notify_failure(weak: &Weak<Shared>, kind: Kind, err: String) {
+pub(super) fn notify_failure(weak: &Weak<Shared>, kind: Kind, err: String) {
     let Some(shared) = weak.upgrade() else { return };
     lock(&shared.ctl).fail(err);
     if kind == Kind::Audio && lock(&shared.native).worker.is_some() {
@@ -70,7 +70,10 @@ pub(super) struct WorkerRun {
     pub(super) stream_has_audio: Option<bool>,
     pub(super) audio_tracks: super::preroll::WorkerAudioTracks,
     video_caps: Option<NegotiatedCaps>,
+    pub(super) video_orient: crate::native_surface::Orient,
     pub(super) dmabuf_disabled: bool,
+    pub(super) retry_without_dmabuf: bool,
+    pub(super) is_live_stream: bool,
     pub(super) awaiting_cpu_replacement: bool,
     pub(super) local_seekable: bool,
     pub(super) local_file: bool,
@@ -81,20 +84,19 @@ pub(super) struct WorkerRun {
 }
 
 impl WorkerRun {
-    fn build_meta(&self, pipe: &GstPipeline) -> Meta {
+    pub(super) fn build_meta(&self, pipe: &GstPipeline) -> Meta {
         let duration = normalize_duration_ns(pipe.query_duration_ns());
         let sound = !self.video_only && pipe.detect_has_audio(self.kind, self.stream_has_audio);
         match self.kind {
             Kind::Video => {
-                let (size, frame) = self
-                    .video_caps
-                    .map_or((None, None), |c| (Some((c.width, c.height)), c.frame_duration));
+                let (size, frame) = self.video_caps.map_or((None, None), |c| {
+                    (Some(super::super::orient::upright_size(c.width, c.height, self.video_orient)), c.frame_duration)
+                });
                 Meta { duration, size, frame, sound }
             }
             Kind::Audio => Meta { duration, size: None, frame: None, sound: true },
         }
     }
-
 
     pub(super) fn handle_bus_event(
         &mut self,
@@ -104,16 +106,8 @@ impl WorkerRun {
         weak: &Weak<Shared>,
     ) {
         match ev {
-            BusEvent::Error { message: msg, .. } => {
-                {
-                    let mut s = lock(&ch.state);
-                    s.error = Some(msg.clone());
-                    (s.seeking, s.reopening, s.gst_buffering, s.stalled) = (false, false, false, false);
-                }
-                self.awaiting_cpu_replacement = false;
-                self.unanswered_seek.clear();
-                self.fatal = true;
-                notify_failure(weak, self.kind, msg);
+            BusEvent::Error { message, not_negotiated } => {
+                self.on_bus_error(message, not_negotiated, ch, weak);
             }
             BusEvent::Eos => {
                 if let Some(seek) = self.unanswered_seek.take_on_eos()
@@ -139,6 +133,7 @@ impl WorkerRun {
                 wake_owner(weak, self.kind);
             }
             BusEvent::Buffering { percent } => self.on_buffering_message(percent, ch, weak),
+            BusEvent::ImageOrientation(o) => self.on_image_orientation(o, pipe, ch, weak),
             BusEvent::StreamCollection { has_audio, streams } => {
                 self.on_stream_collection(streams, pipe, ch, weak);
                 if let Some(watch) = &mut self.preroll {
@@ -376,7 +371,10 @@ pub(super) fn run_worker(
         stream_has_audio: None,
         audio_tracks: Default::default(),
         video_caps: None,
+        video_orient: crate::native_surface::Orient::UP,
         dmabuf_disabled: pipe.as_ref().is_some_and(|p| p.dmabuf_disabled),
+        retry_without_dmabuf: false,
+        is_live_stream,
         awaiting_cpu_replacement: false,
         local_seekable,
         local_file: is_local_file_media_source(&source),
@@ -452,6 +450,12 @@ pub(super) fn run_worker(
                 }
             }
             run.applied_output_device = next_device;
+        }
+        if run.retry_without_dmabuf {
+            if !run.reopen_without_dmabuf(&mut pipe, api, &resolved, &headers, &ch, &weak, want_muted, want_volume, want_rate, pending_seek, now) {
+                break 'worker;
+            }
+            continue;
         }
 
         if run.is_prerolling() {

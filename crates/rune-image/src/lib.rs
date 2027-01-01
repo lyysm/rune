@@ -74,6 +74,11 @@ mod heif;
 #[cfg(not(all(feature = "runtime", any(test, all(feature = "heif", any(unix, windows))))))]
 #[path = "heif/stub.rs"]
 mod heif;
+#[cfg(all(feature = "runtime", not(all(target_arch = "wasm32", target_os = "unknown")), any(test, all(feature = "webm", any(unix, windows)))))]
+mod webm;
+#[cfg(not(all(feature = "runtime", not(all(target_arch = "wasm32", target_os = "unknown")), any(test, all(feature = "webm", any(unix, windows))))))]
+#[path = "webm/stub.rs"]
+mod webm;
 #[cfg(all(feature = "runtime", feature = "icc"))]
 mod icc;
 #[cfg(all(feature = "runtime", not(feature = "icc")))]
@@ -330,7 +335,7 @@ mod webp {
     }
 }
 
-pub use animated::AnimationControl;
+pub use animated::{AnimatedRgba, AnimationControl};
 pub use app_icon::app_icon_rgba;
 #[cfg(feature = "runtime")]
 pub use avif::avif_sequences_available;
@@ -367,6 +372,51 @@ pub use decode::png_rgba8;
 pub use decode::png_rgba8_with_limits;
 #[cfg(feature = "png")]
 pub use decode::png_rgba8_with_options;
+
+/// Synchronously decodes an embedded still raster image (PNG, JPEG, WebP, GIF, BMP, ICO, EXR
+/// according to enabled codec features and target platform) into straight-alpha RGBA8 pixels under
+/// bounded `max_side` / `max_pixels` limits. Returns `None` when unsupported, invalid, or when
+/// raster codecs are disabled.
+#[doc(hidden)]
+#[cold]
+#[inline(never)]
+pub fn decode_embedded_raster_rgba(bytes: &[u8], max_side: u32, max_pixels: u64) -> Option<(u32, u32, Vec<u8>)> {
+    #[cfg(all(
+        feature = "runtime",
+        any(
+            feature = "png",
+            all(
+                not(all(target_arch = "wasm32", target_os = "unknown")),
+                any(feature = "jpeg", feature = "gif", feature = "webp", feature = "bmp", feature = "ico", feature = "exr")
+            )
+        )
+    ))]
+    {
+        let limits = ImageLimits::new()
+            .with_max_side(max_side)
+            .with_max_pixels(max_pixels)
+            .with_first_frame_only(true);
+        let (w, h, rgba, _gamut) = decode::decode_still_raster(bytes, limits, Some(max_side)).ok()?;
+        if w == 0 || h == 0 || rgba.len() != (w as usize).checked_mul(h as usize)?.checked_mul(4)? {
+            return None;
+        }
+        Some((w, h, rgba))
+    }
+    #[cfg(not(all(
+        feature = "runtime",
+        any(
+            feature = "png",
+            all(
+                not(all(target_arch = "wasm32", target_os = "unknown")),
+                any(feature = "jpeg", feature = "gif", feature = "webp", feature = "bmp", feature = "ico", feature = "exr")
+            )
+        )
+    )))]
+    {
+        let _ = (bytes, max_side, max_pixels);
+        None
+    }
+}
 pub use freedesktop::themed_icon_rgba;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[doc(hidden)]
@@ -386,6 +436,7 @@ pub use gpu_upload::test_scope::{
     ScopeGuard as GpuBudgetTestScopeGuard, enter as enter_gpu_budget_test_scope,
 };
 pub use heif::{HeifError, heif_available, heif_release, heif_sequences_available};
+pub use webm::{WebmError, webm_available, webm_release};
 pub use image::Image;
 pub use jpeg_encode::encode_jpeg_rgb8;
 pub use limits::ImageLimits;
@@ -408,7 +459,7 @@ pub use png_encode::encode_png_rgba8;
 pub use probe::{RasterFormat, RasterInfo, probe_raster, probe_raster_with_format};
 #[doc(hidden)]
 pub use readback::CopyPixels;
-pub use readback::FrameRgba;
+pub use readback::{FrameRgba, FrameRgbaIter};
 pub use residency::{BUDGET_HEAD_THRESHOLD, GpuBudget, GpuStats};
 #[doc(hidden)]
 pub use residency::{
@@ -477,7 +528,7 @@ use mips::mip_chain;
 #[cfg(all(
     test,
     not(all(target_arch = "wasm32", target_os = "unknown")),
-    any(feature = "gif", feature = "webp", feature = "png", all(feature = "avif", not(target_arch = "arm")), all(feature = "heif", any(unix, windows)))
+    any(feature = "gif", feature = "webp", feature = "png", all(feature = "avif", not(target_arch = "arm")), all(feature = "heif", any(unix, windows)), all(feature = "webm", any(unix, windows)))
 ))]
 #[allow(unused_imports)]
 use mips::mip_chain_eager;

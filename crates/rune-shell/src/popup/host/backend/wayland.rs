@@ -326,6 +326,10 @@ impl PopupBackend for WaylandBackend {
         crate::popup::wayland::wire::set_buffer_scale(ptr, self.key(id), scale_factor)
     }
 
+    fn compositor_manages_grab_dismiss(&self) -> bool {
+        true
+    }
+
     fn is_frame_pending(&self, id: PopupId) -> bool {
         let Some(ptr) = self.display_ptr else {
             return false;
@@ -346,6 +350,46 @@ impl PopupBackend for WaylandBackend {
         };
         crate::popup::wayland::wire::effective_shadow_insets(ptr, self.key(id))
             .unwrap_or(0.0)
+    }
+
+    fn create_a11y_adapter(
+        &mut self,
+        _id: PopupId,
+        wake: crate::Waker,
+    ) -> Option<crate::a11y_host::Adapter> {
+        crate::a11y_host::Adapter::windowless(wake)
+    }
+
+    fn set_drop_interest(
+        &mut self,
+        id: PopupId,
+        interest: super::PopupDropInterest,
+        wake: Option<crate::Waker>,
+    ) {
+        let Some(ptr) = self.display_ptr else {
+            return;
+        };
+        let wake = wake.or_else(|| {
+            let core = std::sync::Arc::clone(self.overlay.as_ref()?);
+            Some(std::sync::Arc::new(move || core.wake_poll()))
+        });
+        crate::popup::wayland::wire::drop::set_drop_interest(ptr, self.key(id), interest, wake);
+    }
+
+    fn set_drop_feedback(&mut self, id: PopupId, feedback: Option<&crate::el::DropFeedback>) {
+        if let Some(ptr) = self.display_ptr {
+            crate::popup::wayland::wire::drop::set_drop_feedback(ptr, self.key(id), feedback);
+        }
+    }
+
+    fn finish_drop(
+        &mut self,
+        id: PopupId,
+        action: Option<rune_transfer::drag_out::DragOperation>,
+    ) {
+        if let Some(ptr) = self.display_ptr {
+            crate::popup::wayland::wire::drop::finish_drop(ptr, self.key(id), action);
+        }
     }
 
     fn destroy(&mut self, id: PopupId) {
@@ -413,6 +457,23 @@ impl PopupBackend for WaylandBackend {
                 WirePopupEvent::PointerWheel { id, x, y, wheel } => {
                     BackendEvent::PointerWheel { id, x, y, wheel }
                 }
+                WirePopupEvent::Touch {
+                    id,
+                    touch_id,
+                    seat,
+                    serial,
+                    phase,
+                    x,
+                    y,
+                } => BackendEvent::Touch {
+                    id,
+                    touch_id,
+                    seat,
+                    serial,
+                    phase,
+                    x,
+                    y,
+                },
                 WirePopupEvent::OutsidePointerPress => BackendEvent::OutsidePointerPress,
                 WirePopupEvent::KeyboardFocus { id, focused } => {
                     BackendEvent::KeyboardFocus { id, focused }
@@ -456,6 +517,7 @@ impl PopupBackend for WaylandBackend {
                         repeat,
                     }))
                 }
+                WirePopupEvent::FileDrop { id, step } => BackendEvent::FileDrop { id, step },
                 WirePopupEvent::SeatRemoved { seat } => BackendEvent::SeatRemoved { seat },
                 WirePopupEvent::DisplayLost => BackendEvent::DisplayLost,
             })

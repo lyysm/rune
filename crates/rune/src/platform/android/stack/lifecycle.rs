@@ -15,6 +15,14 @@ use super::{AndroidPage, PageEntry, PageShellAction, PageStack};
 const MAX_PUMP_ROUNDS: usize = 16;
 
 impl PageStack {
+    /// Takes a pending `Tx::open_auth` request from the top visible page, if any.
+    #[cfg(target_os = "android")]
+    pub(in crate::platform::android) fn take_auth_session(&mut self) -> Option<crate::auth_session::Shown> {
+        let &top_slot = self.visible_stack.last()?;
+        let wake = self.waker.clone();
+        self.slots.get_mut(top_slot)?.as_mut()?.take_auth_session(&wake)
+    }
+
     fn key_is_open(&self, key: &str) -> bool {
         self.slots.iter().flatten().any(|p| p.key() == key)
     }
@@ -69,6 +77,9 @@ impl PageStack {
             && let Some(Some(page)) = self.slots.get_mut(prev)
         {
             page.set_active(false, self.host_visible, self.host_focused, self.env.clone(), &self.waker);
+            if page.take_pointer_lock_effect() == Some(crate::runtime::LockEffect::Ungrab) {
+                self.pending_pointer_ungrab = true;
+            }
         }
         if let Some(pos) = self.visible_stack.iter().position(|&s| s == slot) {
             self.visible_stack.remove(pos);
@@ -117,6 +128,9 @@ impl PageStack {
         let wake = self.waker.clone();
         if let Some(Some(page)) = self.slots.get_mut(slot) {
             page.set_active(false, self.host_visible, self.host_focused, env.clone(), &wake);
+            if was_top && page.take_pointer_lock_effect() == Some(crate::runtime::LockEffect::Ungrab) {
+                self.pending_pointer_ungrab = true;
+            }
         }
         if was_top
             && let Some(&next) = self.visible_stack.last()
@@ -154,13 +168,22 @@ impl PageStack {
         }
         page.cancel_file_dialogs();
         page.cancel_user_presence();
+        page.cancel_payments();
         page.cancel_shares();
+        page.cancel_auth_sessions();
         page.mark_closed();
+        let owed_ungrab = was_top
+            && page.take_pointer_lock_effect() == Some(crate::runtime::LockEffect::Ungrab);
+        if owed_ungrab {
+            self.pending_pointer_ungrab = true;
+        }
         self.cancel_active_share_for_slot(slot);
         #[cfg(target_os = "android")]
         if self.pending_pick_owner.is_some_and(|(_, owner)| owner == slot) { self.pending_pick_owner = None; }
         #[cfg(target_os = "android")]
         if self.pending_presence_owner.is_some_and(|(_, owner)| owner == slot) { self.pending_presence_owner = None; }
+        #[cfg(target_os = "android")]
+        if self.pending_payment_owner.is_some_and(|(_, owner)| owner == slot) { self.pending_payment_owner = None; }
         if !keep {
             self.slots[slot] = None;
         }

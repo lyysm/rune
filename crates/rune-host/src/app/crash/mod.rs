@@ -344,7 +344,8 @@ impl<S: 'static> App<S> {
 /// Call this before [`App::run`] to recover reports when an app crashes before its first frame.
 /// Returns an empty `Vec` if no app ID has been set, no reports are queued, or on `wasm32`.
 /// Each file is deleted before this function returns so a crash while processing a report cannot
-/// loop.
+/// loop. To keep reports on disk until your app has saved each one, use [`peek_crash_reports`]
+/// and [`PendingCrashReport::acknowledge`] instead.
 #[must_use]
 pub fn take_crash_reports() -> Vec<CrashReport> {
     let Some(dir) = resolve_dir(None, super::app_id()) else {
@@ -357,7 +358,8 @@ pub fn take_crash_reports() -> Vec<CrashReport> {
 ///
 /// Each report file is deleted before this function returns (including malformed or oversized
 /// `.report` files, which are discarded without panicking). Returns an empty `Vec` on `wasm32`
-/// or when `dir` does not exist.
+/// or when `dir` does not exist. To keep valid reports on disk until each one is saved, use
+/// [`peek_crash_reports_in`] and [`PendingCrashReport::acknowledge`] instead.
 #[must_use]
 pub fn take_crash_reports_in(dir: impl AsRef<Path>) -> Vec<CrashReport> {
     take_crash_reports_inner(dir.as_ref())
@@ -392,6 +394,53 @@ fn take_crash_reports_inner(dir: &Path) -> Vec<CrashReport> {
         }
     }
     reports
+}
+
+/// Resolves raw instruction addresses (innermost first) into [`CrashFrame`]s using a fresh
+/// snapshot of currently loaded modules (including libraries loaded after launch).
+///
+/// Must only be called on a normal thread while no target thread is suspended (never inside a
+/// signal or exception handler), because enumerating loaded modules may allocate or acquire the
+/// OS loader lock.
+#[cfg(any(
+    all(target_os = "macos", any(target_arch = "aarch64", target_arch = "x86_64")),
+    all(target_os = "windows", target_arch = "x86_64"),
+))]
+pub(crate) fn resolve_frames(pcs: &[usize]) -> Vec<CrashFrame> {
+    if pcs.is_empty() {
+        return Vec::new();
+    }
+    #[cfg(target_os = "macos")]
+    let entries = modules_unix::snapshot_modules();
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    let entries = platform::snapshot_modules();
+    let snapshot = format::ModuleSnapshot::from_vec(entries);
+    pcs.iter()
+        .enumerate()
+        .filter(|&(_, &pc)| pc != 0)
+        .map(|(idx, &pc)| {
+            // Return addresses after frame 0 point just past the call instruction; step back one
+            // byte so calls at the end of a function (or `noreturn` calls) resolve to the caller.
+            let lookup = if idx == 0 { pc } else { pc.saturating_sub(1) };
+            if let Some(entry) = snapshot.find(lookup) {
+                let module = String::from_utf8_lossy(entry.name_bytes()).into_owned();
+                let id = entry.build_id_bytes();
+                let build_id =
+                    (!id.is_empty()).then(|| String::from_utf8_lossy(id).into_owned());
+                CrashFrame {
+                    module,
+                    build_id,
+                    offset: lookup.saturating_sub(entry.base) as u64,
+                }
+            } else {
+                CrashFrame {
+                    module: String::new(),
+                    build_id: None,
+                    offset: lookup as u64,
+                }
+            }
+        })
+        .collect()
 }
 
 /// Records the active surface-drawing GPU backend for crash reports and refreshes the module
@@ -566,3 +615,15 @@ mod delivery {
 
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "ios")))]
 use delivery::schedule_delivery;
+
+mod pending;
+pub use pending::{
+    PendingCrashReport, acknowledge_crash_report, acknowledge_crash_report_in, peek_crash_reports,
+    peek_crash_reports_in,
+};
+
+#[cfg(test)]
+mod ack_tests;
+
+#[cfg(any(target_os = "macos", test))]
+mod dynamic_table;

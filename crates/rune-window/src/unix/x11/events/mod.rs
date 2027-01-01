@@ -30,7 +30,7 @@ use super::connection::XConnection;
 use super::dnd::Dnd;
 #[cfg(test)]
 use super::dnd::matches_pending_dnd_request;
-use super::input::DeviceValuators;
+use super::input::{DeviceValuators, should_refresh_on_device_changed};
 use super::make_window_id;
 use super::window::inner::{
     HIDDEN_EWMH, HIDDEN_ICONIC, HIDDEN_UNMAPPED, OCCLUDED_OBSCURED, WM_STATE_ICONIC,
@@ -175,9 +175,16 @@ impl X11EventProcessor {
                     let is_current = generation == self.ime_generation(win);
                     let is_focused = self.active_window == Some(win);
                     let is_allowed = self.xim.as_ref().is_some_and(|xim| xim.is_ime_allowed(win));
+                    let has_window = windows.contains_key(&win);
                     self.composing_windows.remove(&win);
-                    if is_current && is_focused && is_allowed && windows.contains_key(&win) {
+                    if is_current && is_focused && is_allowed && has_window {
                         emit(make_window_id(win), WindowEvent::Ime(Ime::Commit(text)));
+                    } else {
+                        crate::diag_log!(
+                            warn,
+                            "X11 XIM: dropped commit for {win:#x} (bytes={}, current={is_current}, focused={is_focused}, allowed={is_allowed}, window={has_window})",
+                            text.len()
+                        );
                     }
                 }
                 XimDrainedEvent::ReplayedKey { window, keycode, pressed, state, time } => {
@@ -198,6 +205,7 @@ impl X11EventProcessor {
         windows: &FxHashMap<u32, Weak<X11WindowInner>>,
     ) {
         self.process_ime_requests();
+        let xi2_active = self.xconn.xi2_opcode().is_some();
         match event {
             XrbEvent::ClientMessage(ev) => self.on_client_message(&ev, windows),
             XrbEvent::SelectionNotify(ev) => self.on_dnd_selection_notify(&ev, windows),
@@ -265,12 +273,25 @@ impl X11EventProcessor {
                 self.on_key_event(&ev, false, windows);
                 self.mark_xim_dirty();
             }
+            XrbEvent::ButtonPress(_)
+            | XrbEvent::ButtonRelease(_)
+            | XrbEvent::MotionNotify(_)
+            | XrbEvent::EnterNotify(_)
+            | XrbEvent::LeaveNotify(_) => self.on_core_pointer(&event, windows),
+            XrbEvent::FocusIn(ev) if !xi2_active => {
+                self.on_core_focus_in(&ev, windows);
+                self.mark_xim_dirty();
+            }
+            XrbEvent::FocusOut(ev) if !xi2_active => {
+                self.on_core_focus_out(&ev, windows);
+                self.mark_xim_dirty();
+            }
             XrbEvent::XinputButtonPress(ev) => self.on_xi_button(&ev, true, windows),
             XrbEvent::XinputButtonRelease(ev) => self.on_xi_button(&ev, false, windows),
             XrbEvent::XinputMotion(ev) => self.on_xi_motion(&ev, windows),
             XrbEvent::XinputEnter(ev) => {
                 if windows.contains_key(&ev.event) {
-                    self.valuators.reset_device(ev.sourceid);
+                    self.valuators.sync_baselines(&self.xconn);
                     self.events_sink.push_window_event(
                         WindowEvent::CursorEntered { device_id: DeviceId(u64::from(ev.deviceid)) },
                         make_window_id(ev.event),
@@ -335,8 +356,13 @@ impl X11EventProcessor {
                     );
                 }
             }
-            XrbEvent::XinputHierarchy(_) | XrbEvent::XinputDeviceChanged(_) => {
+            XrbEvent::XinputHierarchy(_) => {
                 self.valuators.refresh(&self.xconn);
+            }
+            XrbEvent::XinputDeviceChanged(ev) => {
+                if should_refresh_on_device_changed(&ev) {
+                    self.valuators.refresh(&self.xconn);
+                }
             }
             XrbEvent::XkbNewKeyboardNotify(_) | XrbEvent::XkbMapNotify(_) => {
                 self.reload_keymap_from_x11();

@@ -116,6 +116,9 @@ pub mod render {
     #[path = "spatial_rigid_translate_tests.rs"]
     mod spatial_rigid_translate_tests;
     #[cfg(all(test, not(target_arch = "wasm32"), feature = "cpu-boot"))]
+    #[path = "spatial_stall_hit_tests.rs"]
+    mod spatial_stall_hit_tests;
+    #[cfg(all(test, not(target_arch = "wasm32"), feature = "cpu-boot"))]
     #[path = "spatial_fade_chain_tests.rs"]
     mod spatial_fade_chain_tests;
     #[cfg(all(test, target_os = "windows", feature = "dx12-backend", feature = "uber-shaders", feature = "layer-effects", feature = "icons", feature = "embedded-fonts"))]
@@ -184,6 +187,9 @@ pub mod render {
         #[cfg(all(test, not(target_arch = "wasm32")))]
         #[path = "gpu_loss_tap_tests.rs"]
         mod gpu_loss_tap_tests;
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        #[path = "gpu_loss_peer_tests.rs"]
+        mod peer_tests;
     }
     #[doc(hidden)]
     #[path = "."]

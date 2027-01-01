@@ -375,6 +375,11 @@ impl PaintBuildFinishCoreExt for RuntimeCore {
             let group_rect = if hover_owner {
                 if !group_hidden { rect_pt } else { intersect(rect_pt, pc_group_rect) }
             } else { pc_group_rect };
+            let target_opacity_hidden = pcold.target_opacity_hidden
+                || ((effective_opacity > 0.001 || hit_opacity > 0.001)
+                    && (n.vis.opacity <= 0.001
+                        || n.vis.cold.get().is_some_and(|vc| vc.layer_opacity <= 0.001))
+                    && tree_has_any_child(&self.tree, &self.scene, i, None));
             let held_moving = pinh.held_moving() || own_scale_moving || cover.is_some();
             let next_screen_units = n.vis.resolve_screen_units(pcold.screen_units);
             let next_snap_parent = snap_rest.filter(|_| {
@@ -416,6 +421,7 @@ impl PaintBuildFinishCoreExt for RuntimeCore {
                 && press_to.is_none()
                 && group_rect == inh::DEFAULT_GROUP_RECT
                 && !group_hidden
+                && !target_opacity_hidden
                 && scale == 1.0
                 && scale_target == 1.0
                 && scale_lands_at_one
@@ -451,6 +457,7 @@ impl PaintBuildFinishCoreExt for RuntimeCore {
                 && press_to == pcold.press_to
                 && group_rect == pc_group_rect
                 && group_hidden == pcold.group_hidden
+                && target_opacity_hidden == pcold.target_opacity_hidden
                 && (scale_motion != ScaleMotion::Still || (scale, anchor, anchor_to) == pcold.still)
                 && (held_moving || (scale, anchor, anchor_to) == pcold.held)
                 && scale_target == pcold.scale_target
@@ -514,6 +521,7 @@ impl PaintBuildFinishCoreExt for RuntimeCore {
                     press_to,
                     group_rect,
                     group_hidden,
+                    target_opacity_hidden,
                     scale,
                     scale_motion,
                     held_moving,
@@ -598,7 +606,30 @@ impl PaintBuildFinishCoreExt for RuntimeCore {
                         && !self.paint.pixel_snap.or_init().node_gliding(self.tree.node(i).id)
                         && !pc_snap_parent_left_moving
                         && self.paint.pixel_snap.or_init().layer_settled(snap_layer));
-                self.keep_painted(i, !self.paint.node_animated_icon && own_turn.is_none() && turn_index == 0 && !opens_snap_layer && snap_kept && !in_cache && !skip_paint && cover.is_none() && !is_flight && !raised && !opened_spatial && !(self.tree.node(i).vis_flags.hit() && self.paint.spatial.cur_sid_of(i) != 0), Some(paint_keep::ShiftNode { screen_r, r, rect_pt, m, visible, can_snap, gliding: if snap_layer != 0 && snap_kept { pos_gliding } else { gliding }, isolate, unmasked: p.mask.is_none(), hover_owner, group_hidden, effective_opacity, unclamped_r3, sc }));
+                let keep_base = !self.paint.node_animated_icon && own_turn.is_none() && !opens_snap_layer && snap_kept && !in_cache && !skip_paint && cover.is_none() && !is_flight && !raised && !opened_spatial && !(self.tree.node(i).vis_flags.hit() && self.paint.spatial.cur_sid_of(i) != 0);
+                // A versioned shape under a turned ancestor's open layer cannot be `keep_copy`'d
+                // (`rec.keep()` stays `false`), yet can still splice in place on an active frame
+                // when `turn_index != 0` is the sole reason `keep_painted` would reject it.
+                #[cfg(any(feature = "retained-paint", any(test, feature = "test-helpers")))]
+                let turned_shape_cand = turn_index != 0
+                    && keep_base
+                    && in_open_layer
+                    && self.tree.has_versioned_shapes()
+                    && self.tree.node(i).vis.cold.get().and_then(|vc| vc.shape_builder.as_ref()).is_some_and(|sb| sb.is_versioned());
+                #[cfg(not(any(feature = "retained-paint", any(test, feature = "test-helpers"))))]
+                let turned_shape_cand = false;
+                self.keep_painted(i, keep_base && (turn_index == 0 || turned_shape_cand), Some(paint_keep::ShiftNode { screen_r, r, rect_pt, m, visible, can_snap, gliding: if snap_layer != 0 && snap_kept { pos_gliding } else { gliding }, isolate, unmasked: p.mask.is_none(), hover_owner, group_hidden, effective_opacity, unclamped_r3, sc }));
+                #[cfg(any(feature = "retained-paint", any(test, feature = "test-helpers")))]
+                if turned_shape_cand {
+                    let splice_ok = self.paint.keep.get().is_some_and(|k| k.recording && !k.in_lifted && k.recs.get(i).is_some_and(|r| r.keep()));
+                    if splice_ok {
+                        self.paint.keep.or_insert().recs[i].set_keep(false);
+                        let nid = self.tree.node(i).id;
+                        if let Some(slot) = self.paint.fast.get_mut().and_then(|f| f.shape_slots.get_mut(&nid)) {
+                            slot.turned_splice_ok = true;
+                        }
+                    }
+                }
             }
     }
 

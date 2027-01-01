@@ -466,12 +466,12 @@ impl Host {
                 w.apply_cursor_core(rt, focused);
             }
         }
-        if self.app.rt_mut().take_toggle_maximized() && let Some(w) = self.shown_win() {
+        if self.app.rt_mut().take_toggle_maximized() && let Some(w) = { self.revoke_stall_present(); self.shown_win() } {
             w.toggle_maximized();
             #[cfg(target_os = "windows")] { crate::platform::win32::apply_window_styles(&w.window, &self.windows_window); self.reapply_win32_opacity(); }
             self.placement_watch.mark_dirty();
         }
-        if let Some(req) = self.app.rt_mut().take_full_screen_request() && let Some(w) = self.shown_win() {
+        if let Some(req) = self.app.rt_mut().take_full_screen_request() && let Some(w) = { self.revoke_stall_present(); self.shown_win() } {
             match req {
                 crate::el::FullScreenRequest::Toggle => w.toggle_full_screen(),
                 crate::el::FullScreenRequest::Set(on) => w.set_full_screen(on),
@@ -516,8 +516,7 @@ impl Host {
                 if !native_dialogs { self.app.driver(|rt, app| { rt.refuse_offscreen_requests(app, false); }); }
                 self.app.popup_cancel(&mut self.popup);
                 self.app.file_dialog_cancel(&mut self.file_dialog);
-                if crate::runtime::hooks::share_registered() { self.app.share_cancel(); }
-                if crate::runtime::hooks::user_presence_registered() { self.app.user_presence_cancel(); }
+                self.app.cancel_registered_sheets();
                 return;
             }
             self.apply_pending_app_hide(false);
@@ -549,9 +548,11 @@ impl Host {
                 if self.app.popup_open(&mut self.popup, window, paints) && let Some(w) = shown { w.request_redraw(); }
                 if !self.file_dialog.virtual_dialogs() && self.file_dialog.open_core(self.app.rt_mut(), window.map(|w| &**w)) && let Some(w) = shown { w.request_redraw(); }
                 if crate::overlay::runtime_hooks::shell_presenters::share_show_in_window(self.app.rt_mut(), window.map(|w| &**w), || super::setup_waker(&self.shared)) && let Some(w) = shown { w.request_redraw(); }
+                if crate::runtime::hooks::auth_session_show_in_window(self.app.rt_mut(), window.map(|w| &**w as &dyn std::any::Any), || super::setup_waker(&self.shared)) && let Some(w) = shown { w.request_redraw(); }
                 #[cfg(target_os = "macos")]
                 if let Some(req) = self.app.rt_mut().host.take_look_up_requests().pop() && let Some(w) = shown { crate::platform::macos::lookup::show_definition_deferred(&w.window, req); }
                 if crate::runtime::hooks::user_presence_registered() && self.app.rt_mut().refuse_user_presence() && let Some(w) = shown { w.request_redraw(); }
+                if crate::runtime::hooks::payment_registered() && self.app.rt_mut().refuse_payment("payment sheets are unavailable on this platform") && let Some(w) = shown { w.request_redraw(); }
             } else {
                 self.refuse_offscreen_in_shell();
             }

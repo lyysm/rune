@@ -217,6 +217,10 @@ impl RuntimeCore {
                 self.commit.dirty = true;
             }
             self.host.window_focused = Some(focused);
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.shared_popup_owns_focus() {
+                self.schedule_wakes([std::time::Duration::ZERO]);
+            }
             if app.has_on_focus() {
                 let (mut one, stall) = self.begin_update(app);
                 if self.panic_recovery_enabled() {
@@ -514,9 +518,11 @@ impl RuntimeCore {
     /// to the front can hide the window, and its result still has to reach the app.
     #[doc(hidden)] pub fn keys_queued(&self) -> bool {
         self.has_share_answers()
+            || self.has_auth_session_answers()
             || self.has_open_with_results()
+            || self.has_open_url_results()
             || self.has_trash_answers()
-            || self.frame.queue.iter().any(|a| matches!(a, Action::Physical(..) | Action::Key { .. } | Action::KeyUp(_) | Action::Keymap(_) | Action::FinishIme { .. } | Action::WindowFocus(_) | Action::Files(_) | Action::FileDialog(..) | Action::Shared(..) | Action::UserPresence(..) | Action::UrlOpened(..) | Action::OpenWithDone(..) | Action::Trashed(..)))
+            || self.frame.queue.iter().any(|a| matches!(a, Action::Physical(..) | Action::Key { .. } | Action::KeyUp(_) | Action::Keymap(_) | Action::FinishIme { .. } | Action::WindowFocus(_) | Action::Files(_) | Action::FileDialog(..) | Action::Shared(..) | Action::AuthSession(..) | Action::UserPresence(..) | Action::Payment(..) | Action::UrlOpened(..) | Action::OpenWithDone(..) | Action::Trashed(..)))
     }
 
     /// Host time on the logical clock.

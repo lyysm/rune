@@ -7,7 +7,7 @@ use crate::platform::ios::edit_actions::EditAction;
 use crate::platform::ios::edit_menu::{self, EditMenuContent, EditMenuEvent};
 use crate::platform::ios::field_touch::{self, FieldTouchEvent};
 use crate::platform::ios::machine::Event;
-use crate::platform::ios::text::session::SessionId;
+use crate::platform::ios::text::session::{SessionId, select_caret_field_byte};
 use crate::platform::ios::text::undo::{self, ShakeChoice, UndoEffect, UndoEvent};
 use crate::platform::ios::view::{cell_ptr, mutate_text_session, retain_live_view, step_view_retained};
 use crate::platform::ios::{pacing, touch};
@@ -128,9 +128,9 @@ pub(in crate::platform::ios::view) unsafe fn route_touch(
                 TouchPhase::Cancelled => FieldTouchEvent::TouchCancelled { id },
             };
             let ft_effs = field_touch::step_field_touch(&mut inner.field_touch, ft_ev);
-            let (w, target) = apply_field_touch_effects(inner, ft_effs, &mut pending);
-            wake |= w;
             let now_claiming = inner.field_touch.claims_touch(id);
+            // Cancel Rune's in-flight touch BEFORE applying `GrabHandle` / `DragHandle`, because
+            // pointer cancellation releases any active runtime selection-handle drag.
             if !was_claiming_handle && now_claiming && phase == TouchPhase::Moved {
                 for (tid, kind) in inner.state.touches.cancel_all_with_kind() {
                     let telemetry = crate::el::PointerTelemetry { kind, id: tid, metrics: None };
@@ -138,13 +138,15 @@ pub(in crate::platform::ios::view) unsafe fn route_touch(
                     wake = true;
                 }
             }
+            let (w, target) = apply_field_touch_effects(inner, ft_effs, &mut pending);
+            wake |= w;
             let caret_move = target.and_then(|pt| {
                 let session = inner.text_sessions.active()?;
                 let sid = session.id;
                 if session.needs_layout_rebind() {
                     inner.app.rebind_text_session(&inner.text_sessions, sid);
                 }
-                Some((sid, session.closest_position_to_point(pt, None)))
+                Some((sid, session.closest_field_byte_to_point(pt)?))
             });
             let claimed = was_claiming_handle || now_claiming;
             (claimed, wake, caret_move)
@@ -162,8 +164,10 @@ pub(in crate::platform::ios::view) unsafe fn route_touch(
             );
         }
     }
-    if let Some((sid, pos)) = caret_move {
-        unsafe { mutate_text_session(view, sid, |doc| doc.set_selected_range(pos, pos)) };
+    if let Some((sid, field_byte)) = caret_move {
+        unsafe {
+            mutate_text_session(view, sid, |doc| select_caret_field_byte(doc, field_byte));
+        }
     }
     if needs_wake {
         unsafe { step_view_retained(view, Event::Wake) };

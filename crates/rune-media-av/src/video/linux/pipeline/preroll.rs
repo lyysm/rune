@@ -3,14 +3,15 @@
 use super::super::super::phases::LOAD_PATIENCE;
 use super::super::super::{Kind, Shared};
 use super::super::abi::{GstApi, GstState};
+use super::super::diagnostics::should_retry_without_dmabuf;
 use super::super::ffi::BusEvent;
 use super::super::lifecycle::{
     BUS_DRAIN_BATCH_LIMIT, MIN_STALL_WAIT, PREROLL_TIMEOUT_ERROR, PlaybinChoice, PrerollAction,
-    PrerollWatch, can_retry_stalled_preroll, drain_bus_bounded, is_buffering_percent,
-    stall_threshold,
+    PrerollWatch, can_retry_stalled_preroll, device_switch_preroll, drain_bus_bounded,
+    is_buffering_percent, stall_threshold,
 };
-use super::super::state::{ResolvedSource, is_start_seek, secs_to_gst_ns};
-use super::worker::{WorkerRun, fail_worker};
+use super::super::state::{GST_SECOND, ResolvedSource, is_start_seek, sanitize_time, secs_to_gst_ns};
+use super::worker::{WorkerRun, fail_worker, notify_failure};
 use super::{GstPipeline, SeekCmd, WorkerChannel};
 use crate::lock::lock;
 use rune_core::time::Instant;
@@ -38,6 +39,11 @@ pub(super) struct WorkerAudioTracks {
 }
 
 impl super::WorkerHandle {
+    /// Returns the latest `image-orientation` transform reported for the active video stream.
+    pub(in crate::video::linux) fn orient(&self) -> crate::native_surface::Orient {
+        lock(&self.channel.state).orient
+    }
+
     /// Forwards the latest `Player::select_audio_track` request to the worker thread.
     pub(in crate::video::linux) fn sync_audio_track(&self, requested: Option<u64>, req_gen: u64) {
         let next = requested.map(|id| (id, req_gen));
@@ -52,6 +58,35 @@ impl super::WorkerHandle {
 }
 
 impl WorkerRun {
+    /// Applies a parsed GStreamer `image-orientation` tag, updating the shared frame orientation
+    /// and refreshing upright `Meta::size` once the pipeline is ready.
+    pub(super) fn on_image_orientation(
+        &mut self,
+        orient: crate::native_surface::Orient,
+        pipe: &GstPipeline,
+        ch: &WorkerChannel,
+        weak: &Weak<Shared>,
+    ) {
+        if let Some(watch) = &mut self.preroll {
+            watch.note_bus_activity(rune_core::time::now());
+        }
+        if self.kind != Kind::Video || self.video_orient == orient {
+            return;
+        }
+        self.video_orient = orient;
+        let meta = self.ready.then(|| self.build_meta(pipe));
+        {
+            let mut s = lock(&ch.state);
+            s.orient = orient;
+            if let Some(meta) = meta {
+                s.meta = Some(meta);
+            }
+        }
+        if meta.is_some() {
+            super::worker::wake_owner(weak, self.kind);
+        }
+    }
+
     /// Records a `playbin3` `stream-collection` update, publishes selectable audio tracks, and
     /// re-applies any preserved track selection.
     pub(super) fn on_stream_collection(
@@ -63,6 +98,9 @@ impl WorkerRun {
     ) {
         if !streams.video.is_empty() {
             crate::video::stream_info::publish_backend(weak, streams.video.clone());
+        }
+        if let Some(orient) = streams.video_orient {
+            self.on_image_orientation(orient, pipe, ch, weak);
         }
         if self.video_only || pipe.paired.is_some() {
             return;
@@ -331,8 +369,42 @@ impl WorkerRun {
         lock(&ch.state).stop || self.preroll_expired(now)
     }
 
+    /// Handles a GStreamer bus error, scheduling a single system-memory rebuild when a dmabuf
+    /// video pipeline fails with `not-negotiated` instead of failing playback immediately.
+    pub(super) fn on_bus_error(
+        &mut self,
+        msg: String,
+        not_negotiated: bool,
+        ch: &WorkerChannel,
+        weak: &Weak<Shared>,
+    ) {
+        if should_retry_without_dmabuf(
+            self.kind,
+            self.dmabuf_disabled,
+            self.is_live_stream,
+            not_negotiated,
+            &msg,
+        ) {
+            self.dmabuf_disabled = true;
+            self.retry_without_dmabuf = true;
+            self.awaiting_cpu_replacement = false;
+            self.unanswered_seek.clear();
+            return;
+        }
+        {
+            let mut s = lock(&ch.state);
+            s.error = Some(msg.clone());
+            (s.seeking, s.reopening, s.gst_buffering, s.stalled) = (false, false, false, false);
+        }
+        self.awaiting_cpu_replacement = false;
+        self.unanswered_seek.clear();
+        self.fatal = true;
+        notify_failure(weak, self.kind, msg);
+    }
+
     /// Drains up to [`BUS_DRAIN_BATCH_LIMIT`] bus events on the live worker, stopping early on
-    /// shutdown, an elapsed preroll deadline, or a fatal error. Returns `true` if fatal.
+    /// shutdown, an elapsed preroll deadline, a scheduled dmabuf-fallback reopen, or a fatal
+    /// error. Returns `true` if fatal.
     pub(super) fn drain_worker_bus(
         &mut self,
         pipe: &mut GstPipeline,
@@ -347,10 +419,10 @@ impl WorkerRun {
             |c| c.0.should_yield_bus_drain(ch, rune_core::time::now()),
             |c, ev| {
                 c.0.handle_bus_event(ev, c.1, ch, weak);
-                c.0.fatal.then_some(())
+                (c.0.fatal || c.0.retry_without_dmabuf).then_some(c.0.fatal)
             },
         )
-        .is_some()
+        .unwrap_or(false)
     }
 
     /// Bounded bus drain during post-downgrade CPU frame replacement so a busy bus cannot starve
@@ -371,6 +443,13 @@ impl WorkerRun {
                 BusEvent::Eos => {
                     c.0.eos = true;
                     Some(Ok(()))
+                }
+                BusEvent::ImageOrientation(orient) => {
+                    if c.0.kind == Kind::Video {
+                        c.0.video_orient = orient;
+                        lock(&ch.state).orient = orient;
+                    }
+                    None
                 }
                 _ => None,
             },
@@ -403,6 +482,7 @@ impl WorkerRun {
         self.applied_rate = 1.0;
         self.seeking = false;
         self.unanswered_seek.clear();
+        self.retry_without_dmabuf = false;
         self.awaiting_cpu_replacement = false;
         self.eos = false;
         self.paused_since = None;
@@ -440,6 +520,56 @@ impl WorkerRun {
         Ok(fresh)
     }
 
+    /// Tears down a pipeline that failed with `not-negotiated` while dmabuf caps were enabled and
+    /// rebuilds it once with system-memory `appsink` caps (`self.dmabuf_disabled` is already
+    /// `true`). Returns `true` to keep the worker loop running, or `false` to exit.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn reopen_without_dmabuf(
+        &mut self,
+        pipe: &mut Option<GstPipeline>,
+        api: GstApi,
+        resolved: &ResolvedSource,
+        headers: &[(String, String)],
+        ch: &WorkerChannel,
+        weak: &Weak<Shared>,
+        want_muted: bool,
+        want_volume: f32,
+        want_rate: f32,
+        pending_seek: Option<SeekCmd>,
+        now: Instant,
+    ) -> bool {
+        self.retry_without_dmabuf = false;
+        if lock(&ch.state).stop {
+            return false;
+        }
+        let Some(mut old) = pipe.take() else {
+            return true;
+        };
+        if self.ready && !self.prerolling_unpark && pending_seek.is_none() {
+            self.parked_position = old.playbin().query_position_ns().map_or_else(
+                || sanitize_time(lock(&ch.state).position),
+                |ns| sanitize_time((ns as f64) / (GST_SECOND as f64)),
+            );
+        }
+        old.teardown(true);
+        let (choice, fresh_at) =
+            device_switch_preroll(self.is_prerolling(), self.preroll.as_ref(), now);
+        let dev = self.applied_output_device.clone();
+        match self.reopen_pipeline(
+            api, resolved, headers, ch, want_muted, want_volume, want_rate, dev,
+            pending_seek, choice, fresh_at,
+        ) {
+            Ok(fresh) => {
+                *pipe = Some(fresh);
+                true
+            }
+            Err(err) => {
+                fail_worker(ch, weak, self.kind, err);
+                false
+            }
+        }
+    }
+
     /// Evaluates the active preroll watchdog and performs either a single `playbin` rebuild (for
     /// stalled local, seekable `playbin3` pipelines) or a timeout failure.
     ///
@@ -457,6 +587,12 @@ impl WorkerRun {
         want_volume: f32,
         want_rate: f32,
     ) -> bool {
+        if self.retry_without_dmabuf {
+            return self.reopen_without_dmabuf(
+                pipe, api, resolved, headers, ch, weak, want_muted, want_volume, want_rate, None,
+                rune_core::time::now(),
+            );
+        }
         if !self.is_prerolling() {
             return true;
         }

@@ -118,6 +118,7 @@ impl RuntimeCore {
             | Action::ScrollSnap(p, _)
             | Action::GrowthSettled(p)
             | Action::AnimComplete { path: Some(p), .. }
+            | Action::SequenceEnd(p, _)
             | Action::AnyPress(p, ..)
             | Action::PressWithin(p, ..)
             | Action::SelectionChange(p, _) => self.path_local_only(p.as_str()),
@@ -211,6 +212,7 @@ impl Action {
             | Action::ScrollSnap(..)
             | Action::GrowthSettled(..)
             | Action::AnimComplete { .. }
+            | Action::SequenceEnd(..)
             | Action::FarFromBottom(..)
             | Action::NearTop(..)
             | Action::SelectionChange(..)
@@ -224,6 +226,7 @@ impl Action {
             | Action::DropFormatRead(..)
             | Action::CopyImageDone(..)
             | Action::Shared(..)
+            | Action::AuthSession(..)
             | Action::UrlOpened(..)
             | Action::OpenWithDone(..)
             | Action::Trashed(..)
@@ -278,6 +281,7 @@ impl Action {
             | Action::Paste(..)
             | Action::FileDialog(..)
             | Action::UserPresence(..)
+            | Action::Payment(..)
             | Action::Focus(..)
             | Action::FieldMenu(..)
             | Action::HandleDrag(..)

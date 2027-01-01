@@ -205,6 +205,7 @@ use super::{MemoDiff, diff, field_dbg, field_opt_changed, field_opt_dbg, opt_f32
         || ia.autofill != ib.autofill
         || ia.autocapitalize != ib.autocapitalize
         || ia.autocorrect != ib.autocorrect
+        || ia.private_input != ib.private_input
         || ia.writing_tools != ib.writing_tools
         || ia.adaptive_glyph.is_some() != ib.adaptive_glyph.is_some()
     {
@@ -369,6 +370,7 @@ fn diff_handlers_rare(
         on_scroll_snap,
         on_growth_settled,
         on_anim_complete,
+        on_sequence_end,
         on_far_from_bottom,
         on_near_top,
         on_visible_rows,
@@ -618,6 +620,7 @@ fn diff_handlers_rare(
         && a.on_scroll_snap.is_some() == on_scroll_snap.is_some()
         && a.on_growth_settled.is_some() == on_growth_settled.is_some()
         && a.on_anim_complete.is_some() == on_anim_complete.is_some()
+        && a.on_sequence_end.is_some() == on_sequence_end.is_some()
         && a.on_visible_rows.is_some() == on_visible_rows.is_some()
         && a.on_fully_visible_rows.is_some() == on_fully_visible_rows.is_some()
         && a.on_visible_rows_detail.is_some() == on_visible_rows_detail.is_some()

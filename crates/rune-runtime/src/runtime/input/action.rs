@@ -59,6 +59,8 @@ use queue::{handler_name_for, stall_path};
         token: u64,
         finished: bool,
     },
+    /// `El::on_sequence_end`: a one-shot `El::sequence` on `(path, id)` finished.
+    SequenceEnd(types::NodePath, NodeId),
     FarFromBottom(types::NodePath, bool),
     NearTop(types::NodePath, bool),
     VisibleRows(types::NodePath, std::ops::Range<usize>),
@@ -179,8 +181,12 @@ use queue::{handler_name_for, stall_path};
     FileDialog(u64, crate::file_dialog::DialogOutcome),
     /// A `Tx::share` callback and what the share sheet answered.
     Shared(crate::share::DoneFn, crate::ShareResult),
+    /// A `Tx::open_auth` callback and its outcome.
+    AuthSession(rune_el::auth_session::DoneFn, rune_el::auth_session::AuthResult),
     /// A `Tx::request_user_presence` callback's id and outcome.
     UserPresence(u64, crate::UserPresenceResult),
+    /// A `Tx::pay` callback's id and outcome.
+    Payment(u64, crate::PaymentResult),
     /// A `Tx::open_url_then` callback and what came of the open.
     UrlOpened(
         crate::open_url::OpenedFn,

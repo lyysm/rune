@@ -167,6 +167,16 @@ impl PaintLeafTextInner for RuntimeCore {
             });
             (ins, x0, x1, y0, y1, origin, still_origin)
         };
+        #[cfg(any(feature = "retained-paint", test, feature = "test-helpers"))]
+        if opening.is_some()
+            && !self.paint.is_masked_snapshot_pass()
+            && let Some(k) = self.paint.keep.get_mut()
+            && k.recording
+            && !k.in_lifted
+            && let Some(rec) = k.recs.get_mut(i)
+        {
+            rec.set_keep(false);
+        }
         let any_rigid_gliding = rigid_gliding[0] || rigid_gliding[1];
         let aligning = opening.as_ref().is_some_and(|o| o.gain[0] != 0.0);
         // Honor `El::pixel_snap(false)` on this leaf or an ancestor so text an app moves frame by
@@ -293,6 +303,13 @@ impl PaintLeafTextInner for RuntimeCore {
                     self.paint.text_rows.insert(n.id, (leaf.rows.start, leaf.rows.end));
                 }
             }
+            let calibrate = {
+                let n = self.tree.node(i);
+                n.input.is_none() && n.calibrate_baseline()
+            };
+            if calibrate {
+                self.text.set_calibrate_baseline(true);
+            }
             let deco = self.prepare_text_decorations(&leaf, &link_fx, opening.is_some());
             if let Some(base) = deco && opening.is_none() {
                 self.paint_text_decorations(&mut leaf, base, None);
@@ -318,6 +335,7 @@ impl PaintLeafTextInner for RuntimeCore {
         if let Some(at) = leaf.inline_image_wake {
             self.wake_clock(now).arm_image_wake(&mut self.paint, &mut self.motion, at);
         }
+        self.text.set_calibrate_baseline(false);
         self.text.set_glyph_effect(None);
         self.text.set_emit(crate::text::outline::Emit::Atlas);
         Some(text_start)

@@ -243,9 +243,9 @@ impl Host {
             crate::platform::wayland::drop::sync_app_drag(&l.window, active_id);
             if self.life.shown() && owns_active && let Some(drag_id) = active_id {
                 crate::platform::wayland::serial::wire::drain_window(&l.window);
-                let external =
+                let (external, icon) =
                     if crate::platform::wayland::drop::can_begin_app_drag(&l.window, drag_id) {
-                        self.app.peek_app_drag_out_item().and_then(|item| {
+                        let external = self.app.peek_app_drag_out_item().and_then(|item| {
                             let offers =
                                 crate::platform::wayland::drag_source::mime::offers_from_item(
                                     &item,
@@ -261,11 +261,25 @@ impl Host {
                                 offers,
                                 actions_mask,
                             })
-                        })
+                        });
+                        let custom_el = self.app.peek_app_drag_preview_el();
+                        let scale = l.window.scale_factor() as f32;
+                        let has_vp = crate::platform::wayland::drop::has_viewporter(&l.window);
+                        let surface_size = (l.config.width, l.config.height);
+                        let icon =
+                            crate::platform::wayland::drag_source::icon::prepare_app_drag_icon(
+                                self.app.rt_mut(),
+                                custom_el,
+                                scale,
+                                has_vp,
+                                self.gpu.as_mut().map(|(g, r)| (&**g, r)),
+                                surface_size,
+                            );
+                        (external, icon)
                     } else {
-                        None
+                        (None, None)
                     };
-                crate::platform::wayland::drop::begin_app_drag(&l.window, drag_id, external);
+                crate::platform::wayland::drop::begin_app_drag(&l.window, drag_id, external, icon);
             }
         }
         queued

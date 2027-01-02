@@ -747,8 +747,8 @@ impl Drop for Controller {
             self.state.drag_source.abandon_dead_display();
             self.state.app_drag.abandon_dead_display();
         } else {
-            self.state.drag_source.on_shutdown(&self.conn, &self.state.wakers, &mut self.state.needs_flush);
             self.state.on_app_drag_shutdown();
+            self.state.drag_source.on_shutdown(&self.conn, &self.state.wakers, &mut self.state.needs_flush);
         }
         ActiveReader::cancel_and_join_all(self.state.readers.drain().map(|(_, r)| r));
         if dead { self.abandon_dead_proxies(); return; }

@@ -479,6 +479,7 @@ pub struct CaDotCandidate {
 impl AppDragPreviewState {
     #[inline] #[doc(hidden)] pub fn note_armed_rect(&mut self, rect: Option<[f32; 4]>) { self.armed_source_rect = rect; }
     #[inline] #[doc(hidden)] pub fn take_armed_rect(&mut self) -> Option<[f32; 4]> { self.armed_source_rect.take() }
+    #[inline] #[doc(hidden)] pub fn builder(&self) -> Option<PreviewBuildFn> { self.builder.clone() }
     #[inline] #[doc(hidden)] pub fn set_builder(&mut self, builder: Option<PreviewBuildFn>) { self.dirty = builder.is_some(); self.builder = builder; }
     #[inline] #[doc(hidden)] pub fn take_builder_if_due(&mut self, committed: bool) -> Option<PreviewBuildFn> {
         if self.dirty || committed { self.dirty = false; self.builder.clone() } else { None }

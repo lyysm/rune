@@ -19,7 +19,10 @@ use rune_wayland::wp::viewporter::client::wp_viewport::WpViewport;
 use rune_wayland::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 use super::icon::PreparedIcon;
-use super::icon::shm::{DragIconSurface, build_icon_surface_with_viewport};
+use super::icon::shm::{
+    AppDragIconSurface, DragIconSurface, build_app_drag_icon_surface,
+    build_icon_surface_with_viewport,
+};
 use super::machine::{self, DragId, Effect, Event, FdId};
 use super::mime::OfferedMime;
 use super::report_done;
@@ -194,6 +197,47 @@ impl DragSourceWire {
             + Dispatch<WpViewport, ()>
             + 'static,
     {
+        self.with_icon_globals(globals, qh, icon, |comp, shm, vp| {
+            build_icon_surface_with_viewport(comp, shm, vp, qh, icon, ())
+        })
+    }
+
+    /// Builds an uncommitted toggleable [`AppDragIconSurface`] sharing this display's cached
+    /// `wl_compositor` and `wl_shm` bindings.
+    #[doc(hidden)] pub fn build_app_drag_icon<D>(
+        &mut self,
+        globals: Option<&GlobalList>,
+        qh: &QueueHandle<D>,
+        icon: &PreparedIcon,
+    ) -> Option<AppDragIconSurface>
+    where
+        D: Dispatch<WlCompositor, ()>
+            + Dispatch<WlShm, ()>
+            + Dispatch<WlShmPool, ()>
+            + Dispatch<WlBuffer, ()>
+            + Dispatch<WlSurface, ()>
+            + Dispatch<WpViewporter, ()>
+            + Dispatch<WpViewport, ()>
+            + 'static,
+    {
+        self.with_icon_globals(globals, qh, icon, |comp, shm, vp| {
+            build_app_drag_icon_surface(comp, shm, vp, qh, icon, ())
+        })
+    }
+
+    fn with_icon_globals<D, R>(
+        &mut self,
+        globals: Option<&GlobalList>,
+        qh: &QueueHandle<D>,
+        icon: &PreparedIcon,
+        build: impl FnOnce(&WlCompositor, &WlShm, Option<&WpViewporter>) -> Option<R>,
+    ) -> Option<R>
+    where
+        D: Dispatch<WlCompositor, ()>
+            + Dispatch<WlShm, ()>
+            + Dispatch<WpViewporter, ()>
+            + 'static,
+    {
         let globals = globals?;
         if self.compositor.is_none() {
             self.compositor = globals.bind::<WlCompositor, _, _>(qh, 1..=6, ()).ok();
@@ -207,11 +251,11 @@ impl DragSourceWire {
         let vp_mgr = icon
             .viewport_destination(comp.version())
             .and_then(|_| globals.bind::<WpViewporter, _, _>(qh, 1..=1, ()).ok());
-        let surface = build_icon_surface_with_viewport(comp, shm, vp_mgr.as_ref(), qh, icon, ());
+        let out = build(comp, shm, vp_mgr.as_ref());
         if let Some(vp_mgr) = vp_mgr {
             vp_mgr.destroy();
         }
-        surface
+        out
     }
 
     /// Replaces the drag-icon buffer of the active session owned by `origin_surface`, if any.

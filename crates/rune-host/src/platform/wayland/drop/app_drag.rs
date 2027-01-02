@@ -178,6 +178,13 @@ impl State {
         )
     }
 
+    /// True while an active private `app_drag` should show its compositor-drawn drag icon (i.e.
+    /// dragging and not hovering a registered Rune window, which paints the live preview itself).
+    #[inline]
+    #[doc(hidden)] pub fn wants_icon_visible(&self) -> bool {
+        matches!(self, Self::Active(s) if !s.offer.as_ref().is_some_and(|o| o.target.is_some()))
+    }
+
     /// Returns `(origin_surface, origin_token)` if `drag_id` matches the live or dropped session.
     #[inline]
     #[doc(hidden)] pub fn origin_for(&self, drag_id: AppDragId) -> Option<(SurfaceId, WindowToken)> {

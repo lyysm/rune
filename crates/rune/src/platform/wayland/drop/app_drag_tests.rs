@@ -825,3 +825,97 @@ fn dual_drag_resolves_source_actions_and_external_drop_outcomes() {
         }
     ));
 }
+
+#[test]
+fn wants_icon_visible_tracks_registered_window_hover() {
+    let mut state = State::Idle;
+    assert!(!state.wants_icon_visible());
+
+    let d1 = alloc_drag_id();
+    let _ = start_v3(&mut state, d1);
+    assert!(state.wants_icon_visible(), "visible before any registered window receives enter");
+
+    // Hovering a registered Rune window hides the compositor icon so the window draws it once.
+    let _ = step_vec(
+        &mut state,
+        Event::OfferEnter {
+            seat: 1,
+            offer: 1,
+            version: 3,
+            serial: 11,
+            surface: 10,
+            target: Some(100),
+            x: 5.0,
+            y: 6.0,
+            selected_action: SelectedAction::Move,
+        },
+    );
+    assert!(!state.wants_icon_visible());
+
+    // Leaving shows the compositor icon again.
+    let _ = step_vec(&mut state, Event::OfferLeave { seat: 1 });
+    assert!(state.wants_icon_visible());
+
+    // Entering an unregistered surface (e.g. CSD subsurface) keeps the icon visible.
+    let _ = step_vec(
+        &mut state,
+        Event::OfferEnter {
+            seat: 1,
+            offer: 2,
+            version: 3,
+            serial: 12,
+            surface: 99,
+            target: None,
+            x: 1.0,
+            y: 1.0,
+            selected_action: SelectedAction::None,
+        },
+    );
+    assert!(state.wants_icon_visible());
+
+    // Entering a second registered window hides it; unregistering that window restores it.
+    let _ = step_vec(
+        &mut state,
+        Event::OfferEnter {
+            seat: 1,
+            offer: 3,
+            version: 3,
+            serial: 13,
+            surface: 20,
+            target: Some(200),
+            x: 2.0,
+            y: 3.0,
+            selected_action: SelectedAction::Move,
+        },
+    );
+    assert!(!state.wants_icon_visible());
+    let _ = step_vec(&mut state, Event::UnregisterWindow { surface: 20, token: 200 });
+    assert!(state.wants_icon_visible());
+
+    // Dropping on a registered window transitions to Dropped (icon stays hidden until teardown).
+    let _ = step_vec(
+        &mut state,
+        Event::OfferEnter {
+            seat: 1,
+            offer: 4,
+            version: 3,
+            serial: 14,
+            surface: 10,
+            target: Some(100),
+            x: 4.0,
+            y: 4.0,
+            selected_action: SelectedAction::Move,
+        },
+    );
+    let _ = step_vec(&mut state, Event::OfferDrop { seat: 1 });
+    assert!(!state.wants_icon_visible());
+    let _ = step_vec(&mut state, Event::SourceFinished { drag_id: d1 });
+    assert!(!state.wants_icon_visible());
+
+    // DisplayLost clears to Idle (never visible).
+    let d2 = alloc_drag_id();
+    let _ = start_v3(&mut state, d2);
+    assert!(state.wants_icon_visible());
+    let _ = step_vec(&mut state, Event::DisplayLost);
+    assert!(!state.wants_icon_visible());
+}

@@ -229,6 +229,8 @@ pub mod drop {
             #[allow(unsafe_code)]
             #[path = "wayland/drop/wire/app_drag_tests.rs"]
             mod tests;
+            #[path = "wayland/drop/wire/app_drag_icon_tests.rs"]
+            mod icon_tests;
         }
     }
 }

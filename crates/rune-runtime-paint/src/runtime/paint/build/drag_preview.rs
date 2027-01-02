@@ -14,14 +14,10 @@
 use crate::runtime::paint::paint_ext::*;
 use super::*;
 use crate::app_drag::DEFAULT_DRAG_PREVIEW_OPACITY;
-use crate::el::{El, el, text as el_text};
+use crate::el::El;
 use crate::runtime::commit::{flatten, inline, memo_reuse, relayout, text_layout};
 
 #[doc(hidden)] pub mod paint_carry;
-
-/// Default opacity for the built-in `El::drag_preview_label` pill when no explicit
-/// `El::drag_preview_opacity` override is configured.
-const DEFAULT_LABEL_PREVIEW_OPACITY: f32 = 0.95;
 
 #[doc(hidden)] pub use crate::runtime::paint::state::{AppDragPreviewState, PreparedDragPreview};
 
@@ -327,19 +323,8 @@ impl PaintBuildDragPreviewCoreExt for RuntimeCore {
     }
 
     fn build_label_drag_preview(&mut self, label: &str, opacity: Option<f32>) -> PreparedDragPreview {
-        let dark = self.surface_dark();
-        let look = super::super::HelpLook::system(dark);
-        let border_color = look.ring.map_or(Color::TRANSPARENT, |(_, c)| c);
-        let shadow_alpha = if dark { 0.36 } else { 0.16 };
-        let pill = el()
-            .fill(look.fill)
-            .radius(6.0)
-            .border(1.0, border_color)
-            .shadow(4.0, 12.0, Color::BLACK.alpha(shadow_alpha))
-            .px(10.0)
-            .py(5.0)
-            .child(el_text(label).color(look.ink).font(crate::TextStyle::new(13.0, 500.0).lh(18.0)));
-        self.build_el_drag_preview(pill, [0.0, 0.0], false, opacity.unwrap_or(DEFAULT_LABEL_PREVIEW_OPACITY))
+        let pill = rune_el::app_drag::build_label_drag_preview_el(label, self.surface_dark());
+        self.build_el_drag_preview(pill, [0.0, 0.0], false, opacity.unwrap_or(rune_el::app_drag::DEFAULT_LABEL_PREVIEW_OPACITY))
     }
 
     /// Snapshots the live source subtree at `root_idx` into a `PreparedDragPreview` so the ghost
@@ -490,13 +475,13 @@ impl PaintBuildDragPreviewCoreExt for RuntimeCore {
             prepared.scale = s;
         }
 
-        let [gx, gy] = active.preview.offset();
-        let [raw_ox, raw_oy] = if prepared.use_grab_offset {
-            [px - active.grab_offset[0].clamp(0.0, prepared.size[0]) + gx,
-             py - active.grab_offset[1].clamp(0.0, prepared.size[1]) + gy]
-        } else {
-            [px + gx, py + gy]
-        };
+        let [dx, dy] = rune_el::app_drag::preview_origin_offset(
+            active.grab_offset,
+            prepared.size,
+            active.preview.offset(),
+            prepared.use_grab_offset,
+        );
+        let [raw_ox, raw_oy] = [px + dx, py + dy];
         let (ox, oy) = (grid(raw_ox, s), grid(raw_oy, s));
         self.pointer.app_drag.preview.set_drawn(active.id, [ox, oy, prepared.size[0], prepared.size[1]]);
         self.paint_prepared_drag_preview(prepared, [ox, oy], s);

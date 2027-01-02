@@ -166,6 +166,33 @@ impl RuntimeCore {
         drag_out_fn(app.states_ref()).filter(|item| !item.is_empty())
     }
 
+    /// Evaluates the active in-app drag's custom `El::drag_preview` builder without clearing the
+    /// in-window preview's dirty flag, so the Wayland host can rasterize a drag-icon surface when
+    /// `wl_data_device.start_drag` begins.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)] pub fn peek_app_drag_preview_el(
+        &mut self,
+        app: &dyn ViewDriver,
+    ) -> Option<crate::El> {
+        if !self.owns_active_app_drag() {
+            return None;
+        }
+        let builder = self.pointer.app_drag.preview.builder()?;
+        let _blend = crate::theme::scope(self.paint.srgb_blend);
+        Some(crate::text::lend(&mut self.text, || builder(app.states_ref())))
+    }
+
+    /// Returns `(clipped_rect, unclipped_bounds, press)` captured when this window's active in-app
+    /// drag started.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)] pub fn app_drag_source_geometry(&self) -> Option<([f32; 4], [f32; 4], (f32, f32))> {
+        if !self.owns_active_app_drag() {
+            return None;
+        }
+        let dual = self.pointer.app_drag.handoff.as_ref()?;
+        Some((dual.rect, dual.bounds, dual.press))
+    }
+
     /// Concludes an active in-app drag owned by this window after an external Wayland client
     /// finished accepting its dual `drag_out` MIME offer on the shared `wl_data_source`.
     ///

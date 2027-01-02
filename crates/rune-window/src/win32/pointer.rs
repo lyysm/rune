@@ -40,7 +40,7 @@ use self::wm_pointer::{
 #[cfg(test)]
 use self::wm_pointer::{
     MAX_CACHED_POINTER_SOURCES, PointerFrame, cache_pointer_source, dispatch_pointer_sample_batch,
-    inline_or_heap,
+    dispatch_pointer_sample_batch_with_drag, inline_or_heap,
 };
 use super::hooks::{ButtonDownKind, PressPointScope};
 use super::keyboard::layout::LayoutCache;
@@ -387,6 +387,9 @@ pub(crate) unsafe fn handle_pointer_message(
                 if unsafe { handle_wm_pointer(window, msg == WM_POINTERDOWN, wparam, userdata) } {
                     Some(ProcResult::Value(0))
                 } else {
+                    if msg == WM_POINTERUP {
+                        userdata.window_state_lock().touch_drag.cancel_pointer(pointer_id);
+                    }
                     Some(ProcResult::DefWindowProc(wparam))
                 }
             }
@@ -415,6 +418,7 @@ fn set_bounded_pointer_id(list: &mut Vec<u32>, pointer_id: u32, present: bool) {
 pub(super) fn has_active_or_pending_os_drag(state: &WindowState) -> bool {
     state.dragging
         || state.pending_drag.is_some()
+        || state.touch_drag.active.is_some()
         || state.window_flags().contains(WindowFlags::MARKER_IN_SIZE_MOVE)
 }
 
@@ -455,12 +459,16 @@ fn should_forward_pointer_to_def_proc(
             state.promoted_drag_pointer = None;
             state.pending_drag = None;
         }
+        state.touch_drag.cancel_pointer(pointer_id);
         set_rune_pointer_active(state, pointer_id, false);
         set_forwarded_drag_pointer(state, pointer_id, false);
         if has_active_or_pending_os_drag(state) {
             set_forwarded_drag_pointer(state, pointer_id, true);
             return true;
         }
+        return false;
+    }
+    if state.touch_drag.owns(pointer_id) {
         return false;
     }
     if matches_promoted {
@@ -594,6 +602,9 @@ unsafe fn emit_button_down_with_extra(
         }
         if !promoted_drag {
             state.pending_drag = None;
+            if !is_promoted_left {
+                state.touch_drag.active = None;
+            }
         }
         state.mouse.capture_count = state.mouse.capture_count.saturating_add(1);
         state.mouse.pressed_buttons |= pressed_button_bit(button);
@@ -681,3 +692,7 @@ mod drag_tests;
 #[cfg(test)]
 #[path = "pointer_xbutton_tests.rs"]
 mod xbutton_tests;
+
+#[cfg(test)]
+#[path = "touch_drag_tests.rs"]
+mod touch_drag_tests;

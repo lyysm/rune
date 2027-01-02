@@ -426,7 +426,7 @@ impl WindowBackend for Win32Window {
             if mon == cur { return; }
         }
         if fullscreen.is_some() {
-            guard.pending_drag = None;
+            guard.cancel_client_drags();
         }
         let old = mem::replace(&mut guard.fullscreen, fullscreen.clone());
         drop(guard);

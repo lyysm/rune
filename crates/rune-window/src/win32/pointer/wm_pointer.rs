@@ -31,6 +31,9 @@ use super::{
     set_forwarded_drag_pointer, set_rune_pointer_active,
 };
 use super::super::dll;
+use super::super::os_drag::{
+    ActivePointerGuard, TouchDragSample, move_window_by_unlocked, step_touch_drag_sample,
+};
 use super::super::wndproc::WindowData;
 use super::super::{DEVICE_ID, hwnd_to_window_id, loword};
 
@@ -414,26 +417,6 @@ unsafe fn resolve_pointer_sample(
     Some((location, force, sample))
 }
 
-/// Temporarily records the active originating `WM_POINTERDOWN` contact while dispatching
-/// `send_touch_event` without holding the `WindowState` mutex across the callback.
-struct ActivePointerDownGuard<'a> {
-    userdata: &'a WindowData,
-    prev: Option<(u32, (i32, i32))>,
-}
-
-impl<'a> ActivePointerDownGuard<'a> {
-    fn enter(userdata: &'a WindowData, pointer_id: u32, origin: (i32, i32)) -> Self {
-        let prev = userdata.window_state_lock().active_pointer_down.replace((pointer_id, origin));
-        Self { userdata, prev }
-    }
-}
-
-impl Drop for ActivePointerDownGuard<'_> {
-    fn drop(&mut self) {
-        self.userdata.window_state_lock().active_pointer_down = self.prev;
-    }
-}
-
 pub(super) struct PointerFrame<'a> {
     pub(super) infos: &'a [POINTER_INFO],
     pub(super) pointers_per_frame: usize,
@@ -443,16 +426,33 @@ pub(super) struct PointerFrame<'a> {
 
 type ResolvedPointerSample = (PhysicalPosition<f64>, Option<Force>, Option<Win32PointerSample>);
 
+#[cfg(test)]
 pub(super) fn dispatch_pointer_sample_batch<L, S>(
+    window_id: WindowId,
+    frame: PointerFrame<'_>,
+    userdata: &WindowData,
+    resolve: L,
+    skip_frame: S,
+) -> bool
+where
+    L: FnMut(usize, &POINTER_INFO) -> Option<ResolvedPointerSample>,
+    S: FnMut(u32),
+{
+    dispatch_pointer_sample_batch_with_drag(window_id, frame, userdata, resolve, skip_frame, |_| {})
+}
+
+pub(super) fn dispatch_pointer_sample_batch_with_drag<L, S, M>(
     window_id: WindowId,
     frame: PointerFrame<'_>,
     userdata: &WindowData,
     mut resolve: L,
     mut skip_frame: S,
+    mut move_window: M,
 ) -> bool
 where
     L: FnMut(usize, &POINTER_INFO) -> Option<ResolvedPointerSample>,
     S: FnMut(u32),
+    M: FnMut((i32, i32)),
 {
     if !pointer_frame_handles_originating(frame.infos, frame.pointers_per_frame, frame.pointer_id) {
         return false;
@@ -461,14 +461,19 @@ where
     let current_frame_len = frame.pointers_per_frame.min(frame.infos.len());
     let mut originating_handled = false;
     let mut skipped_for_drag = false;
+    let mut touch_drag_delta = (0i32, 0i32);
     for (idx, info) in frame.infos.iter().enumerate().rev() {
         let Some(phase) = classify_pointer_phase(info.pointerFlags) else {
             continue;
         };
         let is_originating = idx < current_frame_len && info.pointerId == frame.pointer_id;
-        let skip_record = {
+        let screen = (info.ptPixelLocation.x, info.ptPixelLocation.y);
+        let (drag_sample, skip_record) = {
             let mut state = userdata.window_state_lock();
-            if state.promoted_drag_pointer == Some(info.pointerId)
+            let sample = step_touch_drag_sample(&mut state, info.pointerId, phase, screen);
+            let skip = if matches!(sample, TouchDragSample::Moved(..)) {
+                false
+            } else if state.promoted_drag_pointer == Some(info.pointerId)
                 || is_forwarded_drag_pointer(&state, info.pointerId)
             {
                 set_rune_pointer_active(&mut state, info.pointerId, false);
@@ -482,8 +487,26 @@ where
                 true
             } else {
                 false
-            }
+            };
+            (sample, skip)
         };
+        match drag_sample {
+            TouchDragSample::Moved(dx, dy) => {
+                touch_drag_delta.0 = touch_drag_delta.0.saturating_add(dx);
+                touch_drag_delta.1 = touch_drag_delta.1.saturating_add(dy);
+                if is_originating {
+                    originating_handled = true;
+                }
+                continue;
+            }
+            TouchDragSample::Ended => {
+                let delta = mem::take(&mut touch_drag_delta);
+                if delta != (0, 0) {
+                    move_window(delta);
+                }
+            }
+            TouchDragSample::Pass => {}
+        }
         if skip_record {
             skipped_for_drag = true;
             continue;
@@ -516,10 +539,18 @@ where
             },
             sample.map(|s| (Some(info.pointerId), s)),
             || {
-                is_originating_down
-                    .then(|| ActivePointerDownGuard::enter(userdata, frame.pointer_id, origin))
+                if is_originating_down {
+                    Some(ActivePointerGuard::enter_down(userdata, frame.pointer_id, origin))
+                } else if phase == TouchPhase::Moved {
+                    Some(ActivePointerGuard::enter_move(userdata, info.pointerId, screen))
+                } else {
+                    None
+                }
             },
         );
+    }
+    if touch_drag_delta != (0, 0) {
+        move_window(touch_drag_delta);
     }
 
     let promoted = if frame.is_pointer_down {
@@ -587,7 +618,7 @@ pub(super) unsafe fn handle_wm_pointer(
     };
 
     let dispatch_with_history = |history: PointerFrameHistory<'_>| {
-        dispatch_pointer_sample_batch(
+        dispatch_pointer_sample_batch_with_drag(
             hwnd_to_window_id(window),
             PointerFrame { infos, pointers_per_frame, pointer_id, is_pointer_down },
             userdata,
@@ -597,6 +628,12 @@ pub(super) unsafe fn handle_wm_pointer(
                 // SAFETY: marks pointer frame messages handled only after handling the originating
                 // pointer's current frame entry.
                 crate::win32::ignore(unsafe { skip_frame(id) });
+            },
+            |delta| {
+                if !userdata.userdata_removed.get() {
+                    // SAFETY: `WindowState` lock is not held; `window` is live on this UI thread.
+                    unsafe { move_window_by_unlocked(window, delta) };
+                }
             },
         )
     };
@@ -684,7 +721,11 @@ pub(super) fn handle_wm_pointer_capture_changed(
     userdata: &WindowData,
 ) {
     let pointer_id = u32::from(loword(wparam as u32));
-    set_rune_pointer_active(&mut userdata.window_state_lock(), pointer_id, false);
+    {
+        let mut state = userdata.window_state_lock();
+        state.touch_drag.cancel_pointer(pointer_id);
+        set_rune_pointer_active(&mut state, pointer_id, false);
+    }
     let (live_pos, live_sample) = resolve_pointer_capture_info(window, pointer_id);
     let cached_sample = take_cached_pointer_source(pointer_id);
     let sample = live_sample.or(cached_sample);

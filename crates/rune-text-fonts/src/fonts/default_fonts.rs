@@ -326,8 +326,7 @@ pub fn register_embedded_inter_blobs_into(
 /// Registers cut-Inter into `collection` only if [`init_embedded_inter_blobs`] has already run,
 /// avoiding any static reference to `EMBEDDED_INTER_BYTES`.
 #[cfg(all(
-    target_arch = "wasm32",
-    target_os = "unknown",
+    all(target_arch = "wasm32", target_os = "unknown"),
     rune_wasm_split,
     feature = "web-inter-split",
     any(feature = "embedded-sans", test, feature = "test-hooks"),
@@ -446,8 +445,7 @@ pub fn register_web_boot_fonts_with(
     {
         if fonts.is_empty() {
             #[cfg(all(
-                target_arch = "wasm32",
-                target_os = "unknown",
+                all(target_arch = "wasm32", target_os = "unknown"),
                 rune_wasm_split,
                 feature = "web-inter-split",
             ))]
@@ -455,8 +453,7 @@ pub fn register_web_boot_fonts_with(
                 registered.extend(added);
             }
             #[cfg(not(all(
-                target_arch = "wasm32",
-                target_os = "unknown",
+                all(target_arch = "wasm32", target_os = "unknown"),
                 rune_wasm_split,
                 feature = "web-inter-split",
             )))]

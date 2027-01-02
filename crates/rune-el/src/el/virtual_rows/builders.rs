@@ -68,7 +68,9 @@ impl El {
     ///
     /// A row outside the window isn't built, so it has no elements at all: the inspector,
     /// `Runtime::elements`, accessibility, Tab order, text selection and matched elements see the
-    /// built rows only. A focused field in a row that scrolls out keeps its focus and typing (its
+    /// built rows only (while ordered-set position and size still report the full list; for a
+    /// bounded list that should keep every row built, such as when a screen reader is active, see
+    /// [`El::virtual_keep_mounted_up_to`]). A focused field in a row that scrolls out keeps its focus and typing (its
     /// row is built for that, not mounted); a field focused from state in a row that isn't built
     /// takes focus once the row is. A [`memo`](crate::memo()) inside `build` keeps its subtree while
     /// the row stays built; a row built again after scrolling out builds afresh.

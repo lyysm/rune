@@ -267,18 +267,44 @@ fn row_container<'a>(node: &NodeRef<'a>) -> Option<NodeRef<'a>> {
             (Role::TreeItem, Role::Table | Role::Grid | Role::TreeGrid) => return None,
             (Role::Row, Role::Table | Role::Grid | Role::TreeGrid) => return Some(parent),
             (Role::Row, Role::Tree) => return None,
+            (Role::ListBoxOption, Role::ListBox) => return Some(parent),
+            (Role::ListBoxOption, Role::Table | Role::Grid | Role::TreeGrid | Role::Tree) => {
+                return None;
+            }
             _ => cur = parent.filtered_parent(&filter),
         }
     }
     None
 }
 
+/// Logical row count (`AXRowCount`) when explicitly declared on a list, table, grid, or tree.
+/// `Tree` and `TreeGrid` read only `row_count` because `size_of_set` counts top-level siblings
+/// rather than total expanded rows.
+pub(crate) fn row_count(node: &NodeRef<'_>) -> Option<NSInteger> {
+    let count = match node.role() {
+        Role::Table | Role::Grid | Role::ListBox | Role::List => {
+            node.data().row_count().or_else(|| node.size_of_set())
+        }
+        Role::Tree | Role::TreeGrid => node.data().row_count(),
+        _ => None,
+    };
+    count.and_then(|c| NSInteger::try_from(c).ok())
+}
+
 pub(crate) fn row_index(node: &NodeRef<'_>) -> Option<NSInteger> {
-    if !is_row_role(node.role()) {
+    let role = node.role();
+    if !is_row_role(role) && role != Role::ListBoxOption {
         return None;
     }
     if let Some(index) = node.data().row_index() {
         return NSInteger::try_from(index).ok();
+    }
+    // `position_in_set` is a flat 0-based index for `ListBoxOption` and unlevelled `Row`,
+    // whereas for `TreeItem` and levelled `Row` it is the sibling index within one depth.
+    if (role == Role::ListBoxOption || (role == Role::Row && node.level().is_none()))
+        && let Some(pos) = node.position_in_set()
+    {
+        return NSInteger::try_from(pos).ok();
     }
     let container = row_container(node)?;
     let pos = with_rows(&container, |idx| idx.row_pos.get(&node.id()).copied())?;

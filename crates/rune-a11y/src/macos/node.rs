@@ -24,20 +24,20 @@ use crate::{
 
 use super::context::Context;
 use super::roles::{
-    AX_KEY_SHORTCUTS_VALUE, AX_MENU_ITEM_CMD_CHAR, AX_MENU_ITEM_CMD_GLYPH,
-    AX_MENU_ITEM_CMD_MODIFIERS, NodeWrapper, ShortcutAttr, Value, aria_current_str,
-    can_be_focused, can_be_selected_via_click, default_role_description, ns_role, ns_sub_role,
-    shortcut_attr,
+    AX_ARIA_POS_IN_SET, AX_ARIA_SET_SIZE, AX_KEY_SHORTCUTS_VALUE, AX_MENU_ITEM_CMD_CHAR,
+    AX_MENU_ITEM_CMD_GLYPH, AX_MENU_ITEM_CMD_MODIFIERS, NodeWrapper, ShortcutAttr, Value,
+    aria_current_str, aria_pos_in_set, aria_set_size, can_be_focused, can_be_selected_via_click,
+    default_role_description, ns_role, ns_sub_role, shortcut_attr,
 };
 use super::table::{
-    cell_range, container_rows, disclosed_by_row, disclosed_rows, disclosure_level,
-    effective_clip_rect, is_disclosing_row, is_expandable_control, is_row_visible,
-    is_visible_rows_container, row_index, supports_rows, table_header, table_headers_for_node,
+    cell_range, disclosed_by_row, disclosed_rows, disclosure_level, is_disclosing_row,
+    is_expandable_control, row_index, table_header, table_headers_for_node,
 };
 use super::{is_kind_of, ns_str_eq, ns_string, retained_array};
 
 mod actions;
 mod class;
+mod rows;
 mod text;
 
 use actions::selector_allowed;
@@ -501,6 +501,16 @@ impl PlatformNode {
             if is_attr(ns_string!("AXARIACurrent")) {
                 return aria_current_str(node).map(NSString::from_str).map(str_obj);
             }
+            if is_attr(ns_string!(AX_ARIA_POS_IN_SET)) {
+                // SAFETY: `NSNumber` subclasses `NSObject`.
+                return aria_pos_in_set(node)
+                    .map(|v| unsafe { NSNumber::new_isize(v).cast::<NSObject>() });
+            }
+            if is_attr(ns_string!(AX_ARIA_SET_SIZE)) {
+                // SAFETY: `NSNumber` subclasses `NSObject`.
+                return aria_set_size(node)
+                    .map(|v| unsafe { NSNumber::new_isize(v).cast::<NSObject>() });
+            }
             if is_attr(ns_string!("AXLanguage")) {
                 return node.language().map(NSString::from_str).map(str_obj);
             }
@@ -631,50 +641,6 @@ impl PlatformNode {
         .unwrap_or(false)
     }
 
-    pub(super) fn rows(&self) -> Option<Retained<NSArray>> {
-        self.resolve_with_context(|node, _, context| {
-            if !supports_rows(node) {
-                return None;
-            }
-            let platform_nodes = container_rows(node)
-                .into_iter()
-                .map(|child| context.get_or_create_platform_node(child.id()))
-                .collect::<Vec<Retained<PlatformNode>>>();
-            Some(retained_array(&platform_nodes))
-        })
-        .flatten()
-    }
-
-    pub(super) fn visible_rows(&self) -> Option<Retained<NSArray>> {
-        self.resolve_with_context(|node, _, context| {
-            if !is_visible_rows_container(node) {
-                return None;
-            }
-            let clip = effective_clip_rect(node);
-            let platform_nodes = container_rows(node)
-                .into_iter()
-                .filter(|row| is_row_visible(row, clip))
-                .map(|child| context.get_or_create_platform_node(child.id()))
-                .collect::<Vec<Retained<PlatformNode>>>();
-            Some(retained_array(&platform_nodes))
-        })
-        .flatten()
-    }
-
-    pub(super) fn selected_rows(&self) -> Option<Retained<NSArray>> {
-        self.resolve_with_context(|node, _, context| {
-            if !NodeWrapper(node).is_container_with_selectable_children() {
-                return None;
-            }
-            let platform_nodes = container_rows(node)
-                .into_iter()
-                .filter(|item| item.is_selected() == Some(true))
-                .map(|child| context.get_or_create_platform_node(child.id()))
-                .collect::<Vec<Retained<PlatformNode>>>();
-            Some(retained_array(&platform_nodes))
-        })
-        .flatten()
-    }
 
     pub(super) fn pick(&self) -> bool {
         self.resolve_action(|node, tree| {

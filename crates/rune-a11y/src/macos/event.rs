@@ -12,6 +12,7 @@ use rune_objc::app_kit::{
     NSAccessibilityFocusedUIElementChangedNotification, NSAccessibilityPostNotification,
     NSAccessibilityPostNotificationWithUserInfo, NSAccessibilityPriorityKey,
     NSAccessibilityPriorityLevel, NSAccessibilityRowCollapsedNotification,
+    NSAccessibilityRowCountChangedNotification,
     NSAccessibilityRowExpandedNotification, NSAccessibilitySelectedRowsChangedNotification,
     NSAccessibilitySelectedTextChangedNotification, NSAccessibilityTitleChangedNotification,
     NSAccessibilityUIElementDestroyedNotification, NSAccessibilityValueChangedNotification,
@@ -28,6 +29,7 @@ use crate::{
 use super::context::Context;
 use super::ns_string;
 use super::roles::{NodeWrapper, Value};
+use super::table::row_count;
 use super::text_change::{
     TextSelectionChange, build_text_selection_user_info, derive_text_selection_change,
 };
@@ -44,6 +46,7 @@ pub enum MacNotificationKind {
     RowCollapsed = 5,
     MenuOpened = 6,
     MenuClosed = 7,
+    RowCountChanged = 8,
 }
 
 impl MacNotificationKind {
@@ -64,6 +67,7 @@ impl MacNotificationKind {
                 Self::RowCollapsed => NSAccessibilityRowCollapsedNotification,
                 Self::MenuOpened => ns_string!("AXMenuOpened"),
                 Self::MenuClosed => ns_string!("AXMenuClosed"),
+                Self::RowCountChanged => NSAccessibilityRowCountChangedNotification,
             }
         }
     }
@@ -446,6 +450,14 @@ impl BridgeChangeHandler for MacEventDiff {
             || (old_filter_result != FilterResult::Include && new_node.is_selected() == Some(true))
         {
             self.enqueue_selected_rows_change_if_needed(new_node);
+        }
+        if old_filter_result == FilterResult::Include
+            && row_count(old_node) != row_count(new_node)
+        {
+            self.events.push(QueuedEvent::Generic {
+                node_id,
+                notification: MacNotificationKind::RowCountChanged,
+            });
         }
         if old_filter_result == FilterResult::Include
             && matches!(new_node.role(), Role::TreeItem | Role::Row)

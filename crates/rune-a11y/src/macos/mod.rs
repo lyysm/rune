@@ -18,6 +18,8 @@ mod text_change;
 
 #[cfg(test)]
 mod shortcut_tests;
+#[cfg(test)]
+mod virtual_rows_tests;
 
 pub use adapter::{Adapter, DeactivatedContext, QueryContext, in_internal_notification};
 pub use event::{MacEventDiff, MacEventSpec, MacNotificationKind, QueuedEvents};

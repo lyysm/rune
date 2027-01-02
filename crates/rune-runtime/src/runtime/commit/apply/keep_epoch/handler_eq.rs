@@ -363,6 +363,7 @@ fn same_handlers_rare(a: &crate::el::HandlersRare, b: &crate::el::HandlersRare) 
         keymap,
         control_click_presses,
         on_drag_start,
+        on_drag_action,
         on_drag_end,
         drop,
         app_drag,
@@ -391,6 +392,7 @@ fn same_handlers_rare(a: &crate::el::HandlersRare, b: &crate::el::HandlersRare) 
         on_scroll_end_tx,
         selection_copy,
         selection_copy_html,
+        selection_drag_image,
         virtual_document_copy,
         on_selection_change,
         local_only,
@@ -466,6 +468,7 @@ fn same_handlers_rare(a: &crate::el::HandlersRare, b: &crate::el::HandlersRare) 
         }
         && a.control_click_presses == *control_click_presses
         && a.on_drag_start.is_some() == on_drag_start.is_some()
+        && a.on_drag_action.is_some() == on_drag_action.is_some()
         && a.on_drag_end.is_some() == on_drag_end.is_some()
         && same_drop(&a.drop, drop)
         && same_app_drag(&a.app_drag, app_drag)
@@ -518,6 +521,7 @@ fn same_handlers_rare(a: &crate::el::HandlersRare, b: &crate::el::HandlersRare) 
         && a.on_scroll_end_tx.is_some() == on_scroll_end_tx.is_some()
         && a.selection_copy.is_some() == selection_copy.is_some()
         && a.selection_copy_html.is_some() == selection_copy_html.is_some()
+        && a.selection_drag_image.is_some() == selection_drag_image.is_some()
         && a.virtual_document_copy.as_ref().map(|v| v.revision)
             == virtual_document_copy.as_ref().map(|v| v.revision)
         && a.on_selection_change.is_some() == on_selection_change.is_some()

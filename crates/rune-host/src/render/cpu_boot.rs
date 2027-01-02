@@ -6,6 +6,9 @@
 
 pub use rune_paint::needs_gpu::NeedsGpu;
 
+/// Whether Rune's live CPU rasterizer (`cpu-boot` feature) is compiled into this build.
+#[doc(hidden)] pub const AVAILABLE: bool = cfg!(feature = "cpu-boot");
+
 #[cfg(all(
     feature = "cpu-boot",
     any(
@@ -67,6 +70,13 @@ impl CpuPainter {
     #[inline]
     pub fn fill_masks(&self, atlas: &mut rune_text::Atlas) -> FillReport {
         self.0.fill_masks(atlas)
+    }
+
+    /// Fills only queued glyph masks referenced by `instances`, leaving unreferenced masks pending.
+    #[doc(hidden)]
+    #[inline]
+    pub fn fill_masks_for(&self, atlas: &mut rune_text::Atlas, instances: &[rune_paint::Instance]) -> FillReport {
+        self.0.fill_masks_for(atlas, instances)
     }
 
     /// Paints `scene` into `target`, reusing unchanged tiles from the previous frame.

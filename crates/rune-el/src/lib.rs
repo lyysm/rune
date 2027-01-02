@@ -14,6 +14,7 @@ macro_rules! eprintln {
 #[doc(hidden)] pub mod auth_session;
 #[doc(hidden)] pub mod chrome;
 #[doc(hidden)] pub mod clipboard;
+#[doc(hidden)] pub mod drag_image;
 #[cfg(not(feature = "text-edit"))]
 #[doc(hidden)] pub mod edit_stub;
 #[doc(hidden)] pub mod el;
@@ -196,7 +197,7 @@ pub use rune_transfer::clipboard::{
     CopyError, CopyImageError, SecretCopy, SecretState, WebFile,
 };
 pub use rune_transfer::drag_out::{
-    DragImage, DragItem, DragOperation, DragOperations, DragOutcome, PromisedFile,
+    DragImage, DragImageEl, DragItem, DragOperation, DragOperations, DragOutcome, PromisedFile,
 };
 pub use rune_transfer::file_handle::{FileHandle, FileHandleProvider};
 pub use auth_session::{AuthResult, AuthSessionOptions};
@@ -237,7 +238,7 @@ pub use el::{
     A11yActionHandler, A11yTextAction, AcceptsDragHandler, AcceptsPayloadHandler, ActionHandler, AdaptiveGlyph, Align,
     AlignContent, Anchor, AnyPressHandler, AppHideRequest, AsHostedNativeView, AutoComplete, Autocapitalize, Autofill,
     BackGestureHandler, BackdropBlur, BoolHandler, ButtonHandler, CaretShape, CaretStyle, Current, Cursor,
-    CursorImage, Cycle, Direction, DotCycle, DotCycleDot, Drag, DragAutoScroll, DragEndHandler,
+    CursorImage, Cycle, Direction, DotCycle, DotCycleDot, Drag, DragActionHandler, DragAutoScroll, DragEndHandler,
     DragHandler, DragPayloadHandler, DragPreviewHandler, DropDescription, DropDescriptionKind,
     DropFeedback, DropFileHandlesHandler, DropFilesHandler, DropInfo, DropOffer, DropReadError,
     DropReadRequest, DropTextHandler, EditLens,
@@ -325,7 +326,7 @@ pub use runtime::{
     DisplayFeatureOcclusion, DisplayFeatureOrientation, DisplayFeatureState, EdrHeadroom,
     ElementInfo, Env, HelpLook, HighlightAnchor, HighlightLayout, HighlightLayoutBatch,
     HighlightLayoutQuery, ImageMenu, KeyboardCurve, KeyboardShift, LayoutNode, Pick, Picked, Provided, RawPointerInput,
-    ResolvedTextStyle, SelectedText, SelectionChange, ShownLink, StaticHtmlError, StaticHtmlOptions,
+    ResolvedTextStyle, STATIC_INPUT_QUEUE_JS, SelectedText, SelectionChange, ShownLink, StaticHtmlError, StaticHtmlOptions,
     StaticHtmlSnapshot, TextCaretGeometry, TextHit, TextLine, TextMark, TextSelection, TouchHandleAnchor, TouchPhase,
     TouchSelectionHandle, TouchSelectionKind, TouchSelectionSnapshot, VirtualDocumentCopyRange,
     VirtualDocumentEndpoint, VirtualEndpointGeometry, VirtualEndpointState, VirtualRangeGeometry,

@@ -225,7 +225,7 @@ impl RuntimeCore {
                 continue;
             }
             let Queued {
-                mut action, at, input, space_suppressed, press_activation, a11y_fence, mods_snapshot,
+                mut action, at, input, space_suppressed, static_replay, press_activation, a11y_fence, mods_snapshot,
             } = queued;
             if let Some(gesture) = scroll_x::wheel_action_gesture(&action) {
                 self.scroll.take_draining_wheel(gesture);
@@ -298,6 +298,7 @@ impl RuntimeCore {
                 _ => {}
             }
             let _input = crate::input::time::scope(at);
+            let _replay = crate::runtime::input::action::queue::static_replay_scope(static_replay);
             if matches!(action, Action::Key { .. } | Action::Physical(..))
                 && ctx.tx.cold().is_some_and(|cold| cold.select.is_some())
             {
@@ -328,7 +329,7 @@ impl RuntimeCore {
                 let burst_res = if !pending_actions.is_empty()
                     && matches!(text_kind, TextActionKind::TextKey | TextActionKind::ImeCommit)
                     && !had_non_deferred_ran && ctx.deferred_text_edit.is_none()
-                    && !*ctx.drag_cancelled && a11y_fence.is_none() && press_activation.is_none()
+                    && !*ctx.drag_cancelled && a11y_fence.is_none() && press_activation.is_none() && !static_replay
                     && !self.commit.dirty && !self.scroll_tell_pending()
                     && !self.commit.is_settling() && ctx.tx.reveals_asked().is_empty()
                     && ctx.tx.cold().is_none_or(|c| c.select.is_none())
@@ -761,6 +762,7 @@ impl RuntimeCore {
                 c.rt.pointer.cancelled_gesture_owners = None;
                 if !c.rt.frame.queue.is_empty() && !c.rt.files_held() {
                     *c.frame_had_input |= c.rt.frame.queue.has_input();
+                    c.rt.enqueue_drag_actions();
                     let ended: Vec<_> = c.rt.pointer.drag_ends.borrow_mut().drain(..).collect();
                     let q = order_drag_ends(
                         c.rt.take_action_queue(),

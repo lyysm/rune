@@ -89,6 +89,7 @@ struct LayerHostCore {
     wide_color_depth: crate::WideColorDepth,
     frame_latency: Option<u32>,
     #[cfg_attr(not(any(target_os = "android", target_vendor = "apple")), allow(dead_code))] requested_features: rune_gpu::Features,
+    #[cfg(any(target_os = "android", target_vendor = "apple"))] explicit_gpu: bool,
     surface_health: EmbedSurfaceHealth,
     #[cfg(target_os = "android")]
     has_presented: bool,
@@ -178,6 +179,7 @@ impl LayerHostCore {
             wide_color_depth,
             frame_latency,
             requested_features,
+            #[cfg(any(target_os = "android", target_vendor = "apple"))] explicit_gpu: false,
             surface_health: EmbedSurfaceHealth::default(),
             #[cfg(target_os = "android")]
             has_presented: false,
@@ -446,10 +448,12 @@ impl LayerHostCore {
     fn submit_and_present(
         &mut self,
         rt: &mut RuntimeCore,
-        prepared: PreparedEmbedFrame,
+        #[cfg_attr(not(any(target_os = "windows", target_os = "linux", target_os = "android")), allow(unused_mut))] mut prepared: PreparedEmbedFrame,
         capture_sink: crate::frame::capture::ReplySink,
         on_release_gpu: &mut dyn FnMut(),
     ) -> Instant {
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+        self.gpu.transition_for_present(&mut prepared.encoder, &prepared.frame.texture);
         self.renderer.submit(&self.gpu.queue, prepared.encoder);
         if let Some(batch) = prepared.capture {
             batch.spawn_native(Arc::clone(&self.gpu), capture_sink);
@@ -612,7 +616,7 @@ impl<S: 'static> LayerHost<S> {
         }
         rt.rest();
         self.core.renderer.core.sync_outline_used_rows(rt.text.atlas.outlines.rows());
-        let released_damage = self.core.renderer.give_back(all, &mut rt.text.atlas.resident_caches, &rt.images);
+        let released_damage = self.core.renderer.give_back_runtime(rt, all);
         if all {
             self.core.damage.reset();
             rune_gpu::health::poll(&self.core.gpu.device, rune_gpu::PollType::Poll).ok();

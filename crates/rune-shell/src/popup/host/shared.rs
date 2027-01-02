@@ -39,6 +39,16 @@ pub(super) struct SharedHostState {
     pub(super) syncing: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) focus: focus::SharedFocusState,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) forward_requests: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) parent_open_urls_natively: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) parent_resources: rune_el::runtime::cx::resources::Resources,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) parent_keymap: Option<std::rc::Rc<rune_el::Keymap>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) pending_requests: Option<Box<crate::runtime::api::shared_popup::SharedPopupRequests>>,
 }
 
 impl SharedHostState {
@@ -88,7 +98,7 @@ fn shared_event_target(ev: &BackendEvent) -> Option<PopupId> {
 /// content even on unwind unless the handler dismissed `id` or replaced its content.
 pub(super) fn with_taken_content<S: 'static, R>(
     state: &mut S,
-    get_host: fn(&mut S) -> &mut PopupHost,
+    get_host: &dyn Fn(&mut S) -> &mut PopupHost,
     id: PopupId,
     f: impl FnOnce(&mut S, &mut PopupContent) -> R,
 ) -> Option<R> {
@@ -100,7 +110,24 @@ pub(super) fn with_taken_content<S: 'static, R>(
             out = Some(run(state, &mut content));
         }
     });
-    if let Some(entry) = get_host(state).entries.get_mut(&id)
+    #[cfg(not(target_arch = "wasm32"))]
+    let (forwarded, unhandled_actions) = if panic.is_none() {
+        let core = content.core_mut();
+        (core.take_shared_popup_requests(), core.take_unhandled_shared_popup_actions())
+    } else {
+        (None, Vec::new())
+    };
+    let h = get_host(state);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(reqs) = forwarded {
+            h.push_shared_popup_requests(reqs);
+        }
+        if !unhandled_actions.is_empty() {
+            h.push_shared_popup_actions(unhandled_actions);
+        }
+    }
+    if let Some(entry) = h.entries.get_mut(&id)
         && entry.content.is_none()
     {
         entry.content = Some(content);
@@ -164,16 +191,23 @@ impl PopupHost {
         let outcome = self.open(spec);
         if let PopupOutcome::Native(handle) = outcome {
             let id = handle.id();
-            let rev = {
+            let (rev, forward_native, parent_resources, parent_keymap) = {
                 let shared = self.shared.get_or_insert_with(Default::default);
                 #[cfg(not(target_arch = "wasm32"))]
                 if handle.grab_attached() {
                     shared.focus.on_grabbing_popup_opened();
                 }
-                shared.revision
+                #[cfg(not(target_arch = "wasm32"))]
+                let (fwd, res, km) = (
+                    shared.forward_requests.then_some(shared.parent_open_urls_natively),
+                    shared.parent_resources.clone(),
+                    shared.parent_keymap.clone(),
+                );
+                #[cfg(target_arch = "wasm32")]
+                let (fwd, res, km): (Option<bool>, (), Option<()>) = (None, (), None);
+                (shared.revision, fwd, res, km)
             };
-            let dark = self.system_dark;
-            let srgb = self.srgb_blend;
+            let (dark, srgb, env) = (self.system_dark, self.srgb_blend, self.child_core_env());
             let default_scale = self.scale_factor;
             let bleed = self.effective_shadow_insets(id);
             let clipboard = &self.clipboard;
@@ -181,6 +215,21 @@ impl PopupHost {
                 let scale = entry.effective_scale(default_scale);
                 let size = entry.surface_size(bleed);
                 let mut content = PopupContent::new_shared(view, size, scale, dark, srgb, rev);
+                env.apply(content.core_mut());
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    if let Some(open_urls_natively) = forward_native {
+                        content.core_mut().enable_shared_popup_request_forwarding(open_urls_natively);
+                    }
+                    if !parent_resources.is_empty() {
+                        content.core_mut().set_resources(parent_resources);
+                    }
+                    if parent_keymap.is_some() {
+                        let _ = content.core_mut().sync_shared_keymap(parent_keymap);
+                    }
+                }
+                #[cfg(target_arch = "wasm32")]
+                let _ = (forward_native, parent_resources, parent_keymap);
                 clipboard.configure(&mut content);
                 entry.content = Some(Box::new(content));
                 entry.frame_wait.on_new_work();
@@ -203,14 +252,14 @@ impl PopupHost {
         if host(state).shared.as_deref().is_some_and(|s| s.syncing) {
             return (Vec::new(), false);
         }
-        let mutated = Self::sync_shared_inner(state, host, None);
+        let mutated = Self::sync_shared_inner(state, &host, None);
         let notes = host(state).notifications.drain(..).collect();
         (notes, mutated)
     }
 
     fn sync_shared_inner<S: 'static>(
         state: &mut S,
-        get_host: fn(&mut S) -> &mut PopupHost,
+        get_host: &dyn Fn(&mut S) -> &mut PopupHost,
         parent_commit_gen: Option<u64>,
     ) -> bool {
         {
@@ -251,6 +300,8 @@ impl PopupHost {
                     let h = get_host(state);
                     let now = h.clock.now();
                     let deferred = h.drain_backend_events(now);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    focus::sync_peer_focus_flags(h);
                     h.poll_clipboard(now);
                     h.poll_a11y_receive(now);
                     let (events, rev) = match h.shared.as_deref_mut() {
@@ -267,6 +318,8 @@ impl PopupHost {
 
                 let work: Vec<(PopupId, Option<u32>, PopupAnchorRect, f32)> = {
                     let h = get_host(state);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    focus::sync_peer_focus_flags(h);
                     let cur_rev = h.shared.as_deref().map_or(0, |s| s.revision);
                     let mut list = Vec::new();
                     for &id in &h.order {
@@ -356,6 +409,190 @@ impl PopupHost {
         any_mutated
     }
 
+    /// Returns the multiplier applied to precise trackpad/touchpad scroll deltas in this host's
+    /// popups (default `1.0`).
+    #[inline]
+    pub fn trackpad_scroll_multiplier(&self) -> f32 {
+        self.trackpad_scroll_multiplier
+    }
+
+    /// Sets the multiplier applied to precise trackpad/touchpad scroll deltas for every existing
+    /// and future popup owned by this host (default `1.0`).
+    ///
+    /// Positive finite values are kept; zero, negative, or non-finite values restore `1.0`. Hosts
+    /// connected via [`App::popup_host`](rune_host::app::App::popup_host) inherit and stay synced
+    /// with the parent window's [`App::trackpad_scroll_multiplier`](rune_host::app::App::trackpad_scroll_multiplier)
+    /// and [`Tx::set_trackpad_scroll_multiplier`] automatically.
+    pub fn set_trackpad_scroll_multiplier(&mut self, multiplier: f32) {
+        let multiplier = rune_el::runtime_pods::app::normalize_trackpad_scroll_multiplier(multiplier);
+        if self.trackpad_scroll_multiplier == multiplier {
+            return;
+        }
+        self.trackpad_scroll_multiplier = multiplier;
+        for entry in self.entries.values_mut() {
+            if let Some(content) = entry.content.as_deref_mut() {
+                content.core_mut().set_trackpad_scroll_multiplier(multiplier);
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn sync_parent_system_settings(
+        &mut self,
+        settings: crate::runtime::api::shared_popup::SharedPopupSystemSettings,
+    ) -> bool {
+        if self.system_settings == Some(settings) {
+            return false;
+        }
+        self.system_settings = Some(settings);
+        let mut any_dirtied = false;
+        for entry in self.entries.values_mut() {
+            if let Some(content) = entry.content.as_deref_mut()
+                && settings.apply(content.core_mut())
+            {
+                content.mark_dirty();
+                entry.frame_wait.on_new_work();
+                any_dirtied = true;
+            }
+        }
+        if any_dirtied {
+            self.reset_frame_retry();
+        }
+        any_dirtied
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn sync_parent_headless_env(
+        &mut self,
+        parent_clock: f64,
+        parent_clipboard: Option<&crate::clipboard::MemoryClipboard>,
+        parent_trackpad_scroll_multiplier: f32,
+        parent_system_settings: crate::runtime::api::shared_popup::SharedPopupSystemSettings,
+    ) -> bool {
+        self.adopt_headless_viewport_if_unbound();
+        if self.is_simulated() {
+            self.clock.sync_parent_clock(parent_clock);
+        }
+        self.sync_parent_memory_clipboard(parent_clipboard);
+        self.set_trackpad_scroll_multiplier(parent_trackpad_scroll_multiplier);
+        self.sync_parent_system_settings(parent_system_settings)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn enable_shared_request_forwarding(&mut self, open_urls_natively: bool) {
+        let Some(shared) = self.shared.as_deref_mut() else { return };
+        if shared.forward_requests && shared.parent_open_urls_natively == open_urls_natively {
+            return;
+        }
+        shared.forward_requests = true;
+        shared.parent_open_urls_natively = open_urls_natively;
+        for entry in self.entries.values_mut() {
+            if let Some(content) = entry.content.as_deref_mut()
+                && content.is_shared()
+            {
+                content.core_mut().enable_shared_popup_request_forwarding(open_urls_natively);
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn sync_shared_resources(
+        &mut self,
+        resources: &rune_el::runtime::cx::resources::Resources,
+    ) {
+        let Some(shared) = self.shared.as_deref_mut() else { return };
+        if shared.parent_resources.ptr_eq(resources) {
+            return;
+        }
+        shared.parent_resources = resources.clone();
+        for entry in self.entries.values_mut() {
+            if let Some(content) = entry.content.as_deref_mut()
+                && content.is_shared()
+            {
+                content.core_mut().set_resources(resources.clone());
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn push_shared_popup_requests(
+        &mut self,
+        reqs: Box<crate::runtime::api::shared_popup::SharedPopupRequests>,
+    ) {
+        let Some(shared) = self.shared.as_deref_mut() else { return };
+        if !shared.forward_requests {
+            return;
+        }
+        match shared.pending_requests.as_deref_mut() {
+            Some(existing) => existing.extend(*reqs),
+            None => shared.pending_requests = Some(reqs),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn sync_parent_keymap(&mut self, keymap: Option<std::rc::Rc<rune_el::Keymap>>) {
+        let Some(shared) = self.shared.as_deref_mut() else { return };
+        let same = match (&shared.parent_keymap, &keymap) {
+            (None, None) => true,
+            (Some(a), Some(b)) => std::rc::Rc::ptr_eq(a, b) || a == b,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        shared.parent_keymap = keymap.clone();
+        let mut any_dirtied = false;
+        for entry in self.entries.values_mut() {
+            if let Some(content) = entry.content.as_deref_mut()
+                && content.is_shared()
+                && content.core_mut().sync_shared_keymap(keymap.clone())
+            {
+                content.mark_dirty();
+                entry.frame_wait.on_new_work();
+                any_dirtied = true;
+            }
+        }
+        if any_dirtied {
+            self.reset_frame_retry();
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn push_shared_popup_actions(&mut self, actions: Vec<Vec<String>>) {
+        let Some(shared) = self.shared.as_deref_mut() else { return };
+        if !shared.forward_requests {
+            return;
+        }
+        for candidates in actions {
+            crate::runtime::api::shared_popup::push_bounded_keymap(
+                &mut shared.focus.actions_to_parent,
+                candidates,
+            );
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn push_shared_popup_keymap_key(
+        &mut self,
+        key: crate::runtime::api::shared_popup::ForwardedKeymapKey,
+    ) {
+        let Some(shared) = self.shared.as_deref_mut() else { return };
+        if !shared.forward_requests {
+            return;
+        }
+        crate::runtime::api::shared_popup::push_bounded_keymap(
+            &mut shared.focus.keymap_keys_to_parent,
+            key,
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn flush_shared_popup_requests(&mut self, tx: &mut Tx) {
+        if let Some(reqs) = self.shared.as_deref_mut().and_then(|s| s.pending_requests.take()) {
+            reqs.push_into_tx(tx);
+        }
+    }
+
     pub(super) fn shared_popup_a11y_focused(&self, id: PopupId, os_focused: bool) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -376,8 +613,13 @@ impl rune_host::app::SharedPopupHost for PopupHost {
         parent_commit_gen: u64,
         tx: &mut Tx,
     ) -> bool {
-        let mutated = Self::sync_shared_inner(state, host, Some(parent_commit_gen));
-        let _ = host(state).schedule_retry_wake(tx);
+        #[cfg(not(target_arch = "wasm32"))]
+        host(state).enable_shared_request_forwarding(tx.open_urls_natively);
+        let mutated = Self::sync_shared_inner(state, &host, Some(parent_commit_gen));
+        let h = host(state);
+        #[cfg(not(target_arch = "wasm32"))]
+        h.flush_shared_popup_requests(tx);
+        let _ = h.schedule_retry_wake(tx);
         mutated
     }
 
@@ -385,6 +627,16 @@ impl rune_host::app::SharedPopupHost for PopupHost {
     fn shared_popup_op_for<S: 'static>(
         state: &mut S,
         host: fn(&mut S) -> &mut Self,
+        op: crate::runtime::api::shared_popup::SharedPopupOp,
+        tx: &mut Tx,
+    ) -> crate::runtime::api::shared_popup::SharedPopupOutcome {
+        focus::run_shared_popup_op(state, &host, op, tx)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn shared_popup_op_with<S: 'static>(
+        state: &mut S,
+        host: &dyn Fn(&mut S) -> &mut Self,
         op: crate::runtime::api::shared_popup::SharedPopupOp,
         tx: &mut Tx,
     ) -> crate::runtime::api::shared_popup::SharedPopupOutcome {

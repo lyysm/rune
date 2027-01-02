@@ -14,6 +14,28 @@ impl super::Renderer {
         }
     }
 
+    /// Releases resting GPU pools via `give_back`, prunes evicted `resident_cache_tiles` entries,
+    /// and invalidates retained paint output when an out-of-sight (`all`) rest evicts any resident
+    /// `El::cache` layer so the next visible frame re-emits previously elided primitives.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)]
+    pub fn give_back_runtime(&mut self, rt: &mut crate::runtime::RuntimeCore, all: bool) -> bool {
+        let caches_before = rt.text.atlas.resident_caches.len();
+        let tiles_before = rt.text.atlas.resident_cache_tiles.len();
+        let released_damage = self.give_back(all, &mut rt.text.atlas.resident_caches, &rt.images);
+        let evicted = {
+            let atlas = &mut rt.text.atlas;
+            let resident = &atlas.resident_caches;
+            atlas.resident_cache_tiles.retain(|node, _| resident.contains_key(node));
+            atlas.resident_caches.len() != caches_before
+                || atlas.resident_cache_tiles.len() != tiles_before
+        };
+        if all && evicted {
+            rt.invalidate_rendered_text();
+        }
+        released_damage
+    }
+
     #[inline(always)]
     pub fn render_runtime_to_offscreen<S: 'static>(
         &mut self,
@@ -445,6 +467,193 @@ impl super::Renderer {
                 cpu_record_ms,
                 gpu_ms,
             },
+        }
+    }
+}
+
+/// Maximum device-pixel dimension per side for a synchronously rendered `DragImage::el` picture.
+/// Matches the strictest desktop drag-icon cap (X11's 2048 px / 16 MiB RGBA).
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_DRAG_EL_DIM: u32 = 2048;
+
+/// Resolves a deferred `DragImage::el` into a raster PNG `DragImage` using `rt`'s fonts, `Env`,
+/// and `scale`, rendering on `gpu` when available and falling back to the CPU painter otherwise.
+///
+/// Already-raster images are cloned unchanged. Returns `None` if a deferred element is missing,
+/// lays out to zero size, or cannot be rendered (so callers fall back to the element snapshot).
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub fn resolve_drag_image(
+    image: &rune_transfer::drag_out::DragImage,
+    rt: &mut crate::runtime::RuntimeCore,
+    source_bounds: [f32; 4],
+    scale: f32,
+    gpu: Option<(&super::Gpu, &mut super::Renderer)>,
+) -> Option<rune_transfer::drag_out::DragImage> {
+    let Some(handle) = image.deferred() else {
+        return Some(image.clone());
+    };
+    let root = rune_el::drag_image::take_or_clone(handle)?;
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { rt.env.scale };
+    let max_dim = gpu
+        .as_ref()
+        .map_or(MAX_DRAG_EL_DIM, |(_, r)| r.max_texture_dim().min(MAX_DRAG_EL_DIM));
+    crate::el::used::mark_subtree_capture();
+    let capture = rt
+        .prepare_detached_drag_capture(
+            root,
+            image.points(),
+            [source_bounds[2], source_bounds[3]],
+            scale,
+            max_dim,
+        )
+        .ok()?;
+    let gpu_pixels = gpu.and_then(|(gpu, renderer)| {
+        renderer
+            .capture_subtree_paint_pixels(
+                &gpu.device,
+                &gpu.queue,
+                &mut rt.images,
+                &mut rt.text.atlas,
+                &capture,
+            )
+            .ok()
+    });
+    let pixels = match gpu_pixels {
+        Some(px) => px,
+        None => crate::runtime::host_hooks::paint_prepared_subtree_pixels(
+            &capture,
+            "drag_image",
+            &mut rt.text.atlas,
+            &rt.images,
+        )
+        .ok()?,
+    };
+    let (w, h, png) = pixels.with_rgba(|w, h, rgba| {
+        rune_transfer::drag_out::encode_png(w, h, rgba).map(|png| (w, h, png))
+    })??;
+    Some(image.with_rendered_png(png, (w as f32 / scale, h as f32 / scale)))
+}
+
+/// Takes a queued `Tx::set_drag_image` replacement and resolves any deferred `DragImage::el` into
+/// a raster PNG `DragImage`. Leaves the request queued while an armed `drag_out_request` has not
+/// yet started its OS session so `start_pending_drag_out` applies it after creating the session.
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub fn take_resolved_drag_image(
+    rt: &mut crate::runtime::RuntimeCore,
+    scale: f32,
+    gpu: Option<(&super::Gpu, &mut super::Renderer)>,
+) -> Option<rune_transfer::drag_out::DragImage> {
+    if rt.pointer.drag_out_request.is_some() {
+        return None;
+    }
+    let (image, bounds) = rt.take_drag_image_request()?;
+    resolve_drag_image(&image, rt, bounds, scale, gpu)
+}
+
+/// Resolves a deferred `DragImage::el` attached to `item` in place, clearing it if rendering
+/// yields `None` (such as a zero-sized `El`) so the host falls back to the element snapshot.
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub fn resolve_drag_item_image(
+    item: &mut rune_transfer::drag_out::DragItem,
+    rt: &mut crate::runtime::RuntimeCore,
+    source_bounds: [f32; 4],
+    scale: f32,
+    gpu: Option<(&super::Gpu, &mut super::Renderer)>,
+) {
+    if !item.drag_image().is_some_and(rune_transfer::drag_out::DragImage::is_deferred) {
+        return;
+    }
+    let resolved = item
+        .drag_image()
+        .and_then(|img| resolve_drag_image(img, rt, source_bounds, scale, gpu));
+    item.set_image(resolved);
+}
+
+/// Draws the last frame's instances again offscreen and reads back `rect` (window points), so
+/// the drag shows what the user grabbed. `None` for formats it can't read back.
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub fn drag_snapshot(
+    gpu: &super::Gpu,
+    renderer: &super::Renderer,
+    size: (u32, u32),
+    scale: f32,
+    clear: [f32; 4],
+    rect: [f32; 4],
+) -> Option<rune_transfer::drag_out::DragImage> {
+    let format = renderer.format();
+    let bgra = match format {
+        rune_gpu::TextureFormat::Bgra8UnormSrgb | rune_gpu::TextureFormat::Bgra8Unorm => true,
+        rune_gpu::TextureFormat::Rgba8UnormSrgb | rune_gpu::TextureFormat::Rgba8Unorm => false,
+        _ => return None,
+    };
+    let px = drag_snapshot_crop(rect, scale, size)?;
+    let [x, y, w, h] = px;
+    let texture = gpu.device.create_texture(&rune_gpu::TextureDescriptor {
+        label: Some("drag image"),
+        size: rune_gpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: rune_gpu::TextureDimension::D2,
+        format,
+        usage: rune_gpu::TextureUsages::RENDER_ATTACHMENT | rune_gpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    let readback = rune_staging::Readback::new(&gpu.device, "drag image readback", w, h, 4);
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    renderer.draw(&mut enc, &view, clear);
+    readback.copy_from_origin(&mut enc, &texture, rune_gpu::Origin3d { x, y, z: 0 });
+    renderer.submit(&gpu.queue, enc);
+    readback.buffer().slice(..).map_async(rune_gpu::MapMode::Read, |_| {});
+    rune_gpu::health::poll(&gpu.device, rune_gpu::PollType::wait_indefinitely()).ok()?;
+    let mut rgba = readback.try_take_mapped()?;
+    drag_snapshot_to_straight_rgba(&mut rgba, bgra, format.is_srgb());
+    // The crop rounds out to whole pixels, so the image sits exactly over what was drawn.
+    Some(
+        rune_transfer::drag_out::DragImage::rgba(w, h, &rgba)?
+            .size(w as f32 / scale, h as f32 / scale)
+            .at_origin(x as f32 / scale, y as f32 / scale),
+    )
+}
+
+/// `rect` (points) in device pixels, clamped to the frame: x, y, w, h. `None` when empty.
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub fn drag_snapshot_crop(rect: [f32; 4], scale: f32, size: (u32, u32)) -> Option<[u32; 4]> {
+    let x0 = (rect[0] * scale).floor().clamp(0.0, size.0 as f32) as u32;
+    let y0 = (rect[1] * scale).floor().clamp(0.0, size.1 as f32) as u32;
+    let x1 = ((rect[0] + rect[2]) * scale).ceil().clamp(0.0, size.0 as f32) as u32;
+    let y1 = ((rect[1] + rect[3]) * scale).ceil().clamp(0.0, size.1 as f32) as u32;
+    (x1 > x0 && y1 > y0).then_some([x0, y0, x1 - x0, y1 - y0])
+}
+
+/// Frame pixels are premultiplied, in the surface's channel order. On `*Srgb` targets the bytes
+/// hold `srgb_encode(linear_rgb * a)` and must be un-premultiplied in linear light; on non-sRGB
+/// targets (`srgb_blend`) they hold `srgb_encode(linear_rgb) * a` and divide directly.
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub fn drag_snapshot_to_straight_rgba(pixels: &mut [u8], bgra: bool, srgb_target: bool) {
+    if bgra {
+        for p in pixels.as_chunks_mut::<4>().0 {
+            p.swap(0, 2);
+        }
+    }
+    if srgb_target {
+        super::surface_alpha::straight_alpha(pixels);
+    } else {
+        for p in pixels.as_chunks_mut::<4>().0 {
+            let a = p[3];
+            if a == 0 {
+                p[..3].fill(0);
+            } else if a != 255 {
+                for c in &mut p[..3] {
+                    *c = ((*c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8;
+                }
+            }
         }
     }
 }

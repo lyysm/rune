@@ -220,6 +220,7 @@ impl<S: 'static> Default for RuntimeConfig<S> {
     #[doc(hidden)] pub wheel_glide: bool,
     #[doc(hidden)] pub wheel_curve: crate::WheelCurve,
     #[doc(hidden)] pub wheel_line: Option<f32>,
+    #[doc(hidden)] pub trackpad_scroll_multiplier: f32,
     #[doc(hidden)] pub trackpad_momentum: Option<bool>,
     #[doc(hidden)] pub scroll_physics: Option<crate::SharedScrollPhysics>,
     #[doc(hidden)] pub web_trackpad_bounce: bool,
@@ -232,6 +233,7 @@ impl<S: 'static> Default for RuntimeConfig<S> {
     #[doc(hidden)] pub capture_panic_location: bool,
     #[doc(hidden)] pub strict_keys: Option<bool>,
     #[doc(hidden)] pub on_window_pointer: Option<rune_present::timing::stage::SharedWindowPointer>,
+    #[doc(hidden)] pub resources: rune_el::runtime::cx::resources::Resources,
 }
 
 pub(crate) fn configure_parts<S: 'static>(
@@ -355,6 +357,7 @@ fn default_core_config() -> CoreConfig {
         wheel_glide: true,
         wheel_curve: crate::WheelCurve::Chromium,
         wheel_line: None,
+        trackpad_scroll_multiplier: 1.0,
         trackpad_momentum: None,
         scroll_physics: None,
         web_trackpad_bounce: false,
@@ -367,6 +370,7 @@ fn default_core_config() -> CoreConfig {
         capture_panic_location: false,
         strict_keys: None,
         on_window_pointer: None,
+        resources: Default::default(),
     }
 }
 

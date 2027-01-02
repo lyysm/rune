@@ -118,6 +118,46 @@ fn query_continue_drag_records_escape_and_release_separately() {
 }
 
 #[test]
+fn give_feedback_reports_deduplicated_action_changes_and_catches_panics() {
+    use std::rc::Rc;
+    let end = Arc::new(AtomicU8::new(SourceEnd::None as u8));
+    let seen: Rc<RefCell<Vec<Option<DragOperation>>>> = Rc::default();
+    let sink = Rc::clone(&seen);
+    let source = DropSourceCom::create_with_action(
+        Arc::clone(&end),
+        Some(Box::new(move |op| sink.borrow_mut().push(op))),
+    );
+    // SAFETY: calling our own in-process `IDropSource` implementation on the creating thread.
+    unsafe {
+        // Initial None matches default, so no spurious callback.
+        assert_eq!((source.vtbl().GiveFeedback)(source.as_raw(), DROPEFFECT_NONE), HResult(DRAGDROP_S_USEDEFAULTCURSORS));
+        assert_eq!((source.vtbl().GiveFeedback)(source.as_raw(), DROPEFFECT_MOVE), HResult(DRAGDROP_S_USEDEFAULTCURSORS));
+        assert_eq!((source.vtbl().GiveFeedback)(source.as_raw(), DROPEFFECT_MOVE), HResult(DRAGDROP_S_USEDEFAULTCURSORS));
+        assert_eq!((source.vtbl().GiveFeedback)(source.as_raw(), DROPEFFECT_COPY), HResult(DRAGDROP_S_USEDEFAULTCURSORS));
+        assert_eq!((source.vtbl().GiveFeedback)(source.as_raw(), DROPEFFECT_LINK), HResult(DRAGDROP_S_USEDEFAULTCURSORS));
+        assert_eq!((source.vtbl().GiveFeedback)(source.as_raw(), DROPEFFECT_NONE), HResult(DRAGDROP_S_USEDEFAULTCURSORS));
+    }
+    assert_eq!(
+        *seen.borrow(),
+        [
+            Some(DragOperation::Move),
+            Some(DragOperation::Copy),
+            Some(DragOperation::Link),
+            None,
+        ]
+    );
+
+    let panicking = DropSourceCom::create_with_action(
+        end,
+        Some(Box::new(|_| panic!("boom"))),
+    );
+    // SAFETY: calling our own in-process `IDropSource` implementation; panic is caught.
+    unsafe {
+        assert_eq!((panicking.vtbl().GiveFeedback)(panicking.as_raw(), DROPEFFECT_COPY), HResult(DRAGDROP_S_USEDEFAULTCURSORS));
+    }
+}
+
+#[test]
 fn drop_source_com_identity_refcount_and_clsid_match_contract() {
     assert_eq!(
         CLSID_DRAG_DROP_HELPER,
@@ -174,9 +214,53 @@ fn outcome_distinguishes_escape_unaccepted_drop_and_ole_cancel() {
     assert_eq!(outcome(HResult(DRAGDROP_S_CANCEL), DROPEFFECT_NONE, SourceEnd::Escaped), DragOutcome::Escaped);
     // OLE aborted without Escape or button release (e.g. capture loss / WM_CANCELMODE).
     assert_eq!(outcome(HResult(DRAGDROP_S_CANCEL), DROPEFFECT_NONE, SourceEnd::None), DragOutcome::Cancelled);
+    // In-app re-entry while MK_LBUTTON stayed held maps to Resumed.
+    assert_eq!(outcome(HResult(DRAGDROP_S_CANCEL), DROPEFFECT_NONE, SourceEnd::Resumed), DragOutcome::Resumed);
     // Unexpected OLE error HRESULT always maps to Cancelled.
     assert_eq!(outcome(HResult::E_UNEXPECTED, DROPEFFECT_NONE, SourceEnd::Released), DragOutcome::Cancelled);
     assert_eq!(outcome(HResult::E_UNEXPECTED, DROPEFFECT_NONE, SourceEnd::Escaped), DragOutcome::Cancelled);
+    assert_eq!(outcome(HResult::E_UNEXPECTED, DROPEFFECT_NONE, SourceEnd::Resumed), DragOutcome::Cancelled);
+}
+
+#[test]
+fn drop_source_query_continue_drag_resumes_only_while_left_button_held() {
+    use std::rc::Rc;
+
+    let end = Arc::new(AtomicU8::new(SourceEnd::None as u8));
+    let allow = Rc::new(Cell::new(false));
+    let allow_cb = Rc::clone(&allow);
+    let source = DropSourceCom::create_with_hooks(
+        Arc::clone(&end),
+        None,
+        Some(Box::new(move || allow_cb.get())),
+    );
+    // SAFETY: calling our own in-process `IDropSource` implementation on the test thread.
+    unsafe {
+        assert_eq!((source.vtbl().QueryContinueDrag)(source.as_raw(), 0, MK_LBUTTON), HResult::S_OK);
+        assert_eq!(SourceEnd::from_raw(end.load(Ordering::Acquire)), SourceEnd::None);
+
+        allow.set(true);
+        // Escape and button release take precedence over re-entry resume.
+        assert_eq!((source.vtbl().QueryContinueDrag)(source.as_raw(), 1, MK_LBUTTON), HResult(DRAGDROP_S_CANCEL));
+        assert_eq!(SourceEnd::from_raw(end.load(Ordering::Acquire)), SourceEnd::Escaped);
+
+        assert_eq!((source.vtbl().QueryContinueDrag)(source.as_raw(), 0, 0), HResult(DRAGDROP_S_DROP));
+        assert_eq!(SourceEnd::from_raw(end.load(Ordering::Acquire)), SourceEnd::Released);
+
+        // Held left button without Escape cancels with SourceEnd::Resumed.
+        assert_eq!((source.vtbl().QueryContinueDrag)(source.as_raw(), 0, MK_LBUTTON), HResult(DRAGDROP_S_CANCEL));
+        assert_eq!(SourceEnd::from_raw(end.load(Ordering::Acquire)), SourceEnd::Resumed);
+    }
+
+    let panicking = DropSourceCom::create_with_hooks(
+        end,
+        None,
+        Some(Box::new(|| panic!("resume predicate boom"))),
+    );
+    // SAFETY: calling our own in-process `IDropSource`; `ffi_guard_hr` catches the panic.
+    unsafe {
+        assert_eq!((panicking.vtbl().QueryContinueDrag)(panicking.as_raw(), 0, MK_LBUTTON), HResult::E_UNEXPECTED);
+    }
 }
 
 unsafe fn read_data_object_format(data: &ComPtr<IDataObject>, fmt: u16) -> Vec<u8> {

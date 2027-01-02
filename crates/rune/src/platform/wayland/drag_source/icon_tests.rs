@@ -18,6 +18,9 @@ fn buffer_scale_only_applies_when_integer_scale_divides_both_dimensions() {
 fn placement_uses_offset_on_v5_and_attach_on_v4() {
     assert_eq!(attach_placement((-12, -10), 4), AttachPlacement::AttachOffset { dx: -12, dy: -10 });
     assert_eq!(attach_placement((-12, -10), 5), AttachPlacement::SurfaceOffset { dx: -12, dy: -10 });
+    assert_eq!(super::icon::offset_delta((-12, -10), (-20, -6)), (-8, 4));
+    assert_eq!(super::icon::offset_delta((-12, -10), (-12, -10)), (0, 0));
+    assert_eq!(super::icon::offset_delta((i32::MAX, i32::MIN), (-5, 5)), (i32::MIN, i32::MAX));
 }
 
 #[test]
@@ -242,6 +245,127 @@ fn prepare_icon_clamps_extreme_hotspot_and_press_deltas_without_negation_overflo
     assert_eq!(negate_hotspot_coord(f64::NAN), None);
     assert_eq!(negate_hotspot_coord(f64::INFINITY), None);
     assert_eq!(negate_hotspot_coord(f64::NEG_INFINITY), None);
+}
+
+#[test]
+fn apply_opacity_scales_premultiplied_channels() {
+    let mut icon = super::icon::PreparedIcon {
+        width: 1,
+        height: 1,
+        argb8888: vec![100, 200, 50, 200],
+        buffer_scale: 1,
+        logical_size: (1, 1),
+        viewport_size: None,
+        offset: (0, 0),
+    };
+    icon.apply_opacity(1.0);
+    assert_eq!(icon.argb8888, vec![100, 200, 50, 200]);
+    icon.apply_opacity(f32::NAN);
+    assert_eq!(icon.argb8888, vec![100, 200, 50, 200]);
+    icon.apply_opacity(0.5);
+    assert_eq!(icon.argb8888, vec![50, 100, 25, 100]);
+    icon.apply_opacity(0.0);
+    assert_eq!(icon.argb8888, vec![0, 0, 0, 0]);
+}
+
+#[cfg(all(feature = "png", not(target_arch = "wasm32")))]
+#[test]
+fn prepare_app_drag_icon_matches_in_window_preview_offset() {
+    use crate::app_drag::reset_global_for_test;
+    use crate::{Color, Cx, DragPayload, El, Env, Runtime, el};
+
+    reset_global_for_test();
+
+    // 1. Custom `El::drag_preview` smaller than the source element so grab_offset clamps to the
+    //    preview's own size, plus a non-zero `drag_ghost_offset`.
+    fn custom_view(_: &(), _: &mut Cx<()>) -> El {
+        el().w(300.0).h(200.0).child(
+            el().w(120.0)
+                .h(40.0)
+                .fill(Color::srgb(0x3366cc))
+                .on_drag_payload(|_: &()| Some(DragPayload::new(1u32)))
+                .drag_preview(|_: &()| el().w(60.0).h(24.0).fill(Color::srgb(0xe63333)))
+                .drag_ghost_offset(7.0, -5.0),
+        )
+    }
+    let mut rt = Runtime::new((), custom_view, (300.0, 200.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    // Press at (90, 15) inside 120x40 -> grab_offset (90, 15), clamped to (60, 15) on 60x24.
+    rt.pointer_move(90.0, 15.0);
+    rt.pointer_down(90.0, 15.0);
+    let ptr = (140.0, 80.0);
+    rt.pointer_move(ptr.0, ptr.1);
+    rt.frame(0.016);
+    let drawn = rt.app_drag_preview_rect().expect("in-window custom preview drawn");
+    let custom_el = el().w(60.0).h(24.0).fill(Color::srgb(0xe63333));
+    let icon = super::icon::prepare_app_drag_icon(
+        rt.core_mut(),
+        Some(custom_el),
+        1.0,
+        true,
+        None,
+        (300, 200),
+    )
+    .expect("prepared custom app_drag icon");
+    assert_eq!(icon.logical_size, (60, 24));
+    assert_eq!(
+        icon.offset,
+        ((drawn[0] - ptr.0).round() as i32, (drawn[1] - ptr.1).round() as i32),
+        "custom preview icon offset must match in-window preview rect {drawn:?} at {ptr:?}"
+    );
+    assert_eq!(icon.offset, (-53, -20));
+    reset_global_for_test();
+
+    // 2. `El::drag_preview_label` ignores grab_offset and applies only `drag_ghost_offset`.
+    fn label_view(_: &(), _: &mut Cx<()>) -> El {
+        el().w(300.0).h(200.0).child(
+            el().w(120.0)
+                .h(40.0)
+                .fill(Color::srgb(0x3366cc))
+                .on_drag_payload(|_: &()| Some(DragPayload::new(2u32)))
+                .drag_preview_label("File.txt")
+                .drag_ghost_offset(12.0, 8.0),
+        )
+    }
+    let mut rt = Runtime::new((), label_view, (300.0, 200.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    rt.pointer_move(50.0, 20.0);
+    rt.pointer_down(50.0, 20.0);
+    rt.pointer_move(ptr.0, ptr.1);
+    rt.frame(0.016);
+    let drawn = rt.app_drag_preview_rect().expect("in-window label preview drawn");
+    let icon =
+        super::icon::prepare_app_drag_icon(rt.core_mut(), None, 1.0, true, None, (300, 200))
+            .expect("prepared label app_drag icon");
+    assert_eq!(
+        icon.offset,
+        ((drawn[0] - ptr.0).round() as i32, (drawn[1] - ptr.1).round() as i32),
+        "label preview icon offset must match in-window preview rect {drawn:?} at {ptr:?}"
+    );
+    assert_eq!(icon.offset, (12, 8));
+    reset_global_for_test();
+
+    // 3. Zero opacity suppresses the compositor icon (matching `paint_app_drag_preview`).
+    fn hidden_view(_: &(), _: &mut Cx<()>) -> El {
+        el().w(300.0).h(200.0).child(
+            el().w(120.0)
+                .h(40.0)
+                .on_drag_payload(|_: &()| Some(DragPayload::new(3u32)))
+                .drag_preview_label("Hidden")
+                .drag_preview_opacity(0.0),
+        )
+    }
+    let mut rt = Runtime::new((), hidden_view, (300.0, 200.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    rt.pointer_move(20.0, 20.0);
+    rt.pointer_down(20.0, 20.0);
+    rt.pointer_move(ptr.0, ptr.1);
+    rt.frame(0.016);
+    assert!(
+        super::icon::prepare_app_drag_icon(rt.core_mut(), None, 1.0, true, None, (300, 200))
+            .is_none()
+    );
+    reset_global_for_test();
 }
 
 #[cfg(all(feature = "png", unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
@@ -487,6 +611,78 @@ mod wire_mock {
         let surf_destroy = ops.iter().position(|op| *op == IconWireOp::DestroySurface).expect("destroy surface");
         assert!(vp_destroy < surf_destroy, "wp_viewport must be destroyed before wl_surface: {ops:?}");
 
+        Ok(())
+    }
+
+    #[test]
+    fn wire_drag_icon_update_sends_explicit_zero_offset_on_v6() -> std::io::Result<()> {
+        let (client, mut server) = UnixStream::pair()?;
+        let server_thread = std::thread::spawn(move || {
+            let mut offsets = Vec::new();
+            let mut registries = HashSet::new();
+            let mut compositors = HashSet::new();
+            let mut surfaces = HashSet::new();
+            let mut header = [0u8; 8];
+            while server.read_exact(&mut header).is_ok() {
+                let sender = u32_at(&header, 0);
+                let w1 = u32_at(&header, 4);
+                let (size, opcode) = ((w1 >> 16) as usize, (w1 & 0xffff) as u16);
+                if size < 8 {
+                    break;
+                }
+                let mut payload = vec![0u8; size - 8];
+                if server.read_exact(&mut payload).is_err() {
+                    break;
+                }
+                if sender == 1 && opcode == 1 && payload.len() >= 4 {
+                    let reg = u32_at(&payload, 0);
+                    registries.insert(reg);
+                    for (name, iface, ver) in [(1u32, "wl_compositor", 6u32), (2, "wl_shm", 1)] {
+                        let mut p = Vec::new();
+                        push_u32(&mut p, name);
+                        push_str(&mut p, iface);
+                        push_u32(&mut p, ver);
+                        send_msg(&mut server, reg, 0, &p).ok();
+                    }
+                } else if sender == 1 && opcode == 0 && payload.len() >= 4 {
+                    send_done(&mut server, u32_at(&payload, 0), 0).ok();
+                } else if registries.contains(&sender) && opcode == 0 && payload.len() >= 8 {
+                    let name = u32_at(&payload, 0);
+                    let off = 8 + ((u32_at(&payload, 4) as usize + 3) & !3) + 4;
+                    if name == 1 && payload.len() >= off + 4 {
+                        compositors.insert(u32_at(&payload, off));
+                    }
+                } else if compositors.contains(&sender) && opcode == 0 && payload.len() >= 4 {
+                    surfaces.insert(u32_at(&payload, 0));
+                } else if surfaces.contains(&sender)
+                    && opcode == wl_surface::REQ_OFFSET_OPCODE
+                    && payload.len() >= 8
+                {
+                    offsets.push((i32_at(&payload, 0), i32_at(&payload, 4)));
+                }
+            }
+            offsets
+        });
+
+        let rgba = vec![255u8; 8 * 8 * 4];
+        let img = DragImage::rgba(8, 8, &rgba).unwrap().hotspot(6.0, 3.0);
+        let icon = prepare_icon_with_viewport(&img, [0.0, 0.0, 8.0, 8.0], (6.0, 3.0), 1.0, false)
+            .unwrap();
+        let conn = Connection::from_socket(client).expect("socket connection");
+        let (globals, mut queue) = registry_queue_init::<MockState>(&conn).expect("registry init");
+        let qh = queue.handle();
+        let comp = globals.bind::<WlCompositor, _, _>(&qh, 1..=6, ()).expect("bind compositor");
+        let shm = globals.bind::<WlShm, _, _>(&qh, 1..=1, ()).expect("bind shm");
+        let mut surf = super::super::icon::shm::build_icon_surface_with_viewport(
+            &comp, &shm, None, &qh, &icon, (),
+        )
+        .expect("build icon surface");
+        // Replacing with an image at the same hotspot must still emit `wl_surface.offset(0, 0)`.
+        assert!(surf.update(&shm, None, &qh, &icon));
+        queue.roundtrip(&mut MockState).expect("roundtrip");
+        drop((surf, shm, comp, globals, queue, conn));
+        let offsets = server_thread.join().expect("server thread");
+        assert_eq!(offsets, vec![(-6, -3), (0, 0)]);
         Ok(())
     }
 }

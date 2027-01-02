@@ -33,7 +33,7 @@ impl RuntimeCore {
                 | Action::LinkSecondary(_, _, _, true, _) | Action::SecondaryPress(..)
                 | Action::PrimaryRepost(_) | Action::SecondaryRepost { .. } | Action::Drag(..) | Action::DragRepeat(..)
                 | Action::EdgeDrag(..) | Action::LongPress(_, _, false) | Action::LongPressDrag(..)
-                | Action::DragStart(_) | Action::DragEnd(..) | Action::Wheel(_)
+                | Action::DragStart(_) | Action::DragAction(..) | Action::DragEnd(..) | Action::Wheel(_)
                 | Action::WheelRepost(_) | Action::Gesture(..) | Action::Touch(_)
                 | Action::GestureArena(_) | Action::Focus(..) | Action::FieldMenu(..)
                 | Action::HandleDrag(..) | Action::TextDrag(_) | Action::Blur | Action::HostBlur(_)
@@ -81,6 +81,11 @@ impl RuntimeCore {
                 ran
             }
             Action::FocusControl(path) => {
+                // An earlier commit in the same drain (such as a routed key flushing pending
+                // state) may have removed, disabled, hidden, or covered the pressed control.
+                if !self.node_index(&path).is_some_and(|i| self.can_focus(i)) {
+                    return false;
+                }
                 let changed = self.set_focus(app, Some(path), false);
                 one.local_only = true;
                 changed
@@ -455,23 +460,57 @@ impl RuntimeCore {
                 f(app.states(), one);
                 true
             }
+            Action::DragAction(path, action) => {
+                log_event!(self, "drag-action {action:?} {path}");
+                let Some(f) = self.node(&path).and_then(|n| n.handlers.on_drag_action.clone()) else {
+                    return false;
+                };
+                f(app.states(), action, one);
+                true
+            }
             Action::DragEnd(path, outcome) => {
                 log_event!(self, "drag-end {outcome:?} {path}");
-                let moved_text = self.run_text_drag_os_end(app, &path, outcome, one);
+                if self.pointer.drags_open == 0 {
+                    self.pointer.active_drag_bounds = None;
+                    self.pointer.drag_image_request = None;
+                }
+                let (resumed, blocked_end) = if outcome == crate::DragOutcome::Resumed {
+                    self.handle_suspended_app_drag_resumed(&path)
+                } else {
+                    (false, None)
+                };
+                let mut ran = self.run_text_drag_os_end(app, &path, outcome, one);
                 let fallback = self.pointer.app_drag.take_handoff_drag_end(&path);
-                let Some(f) = self
+                if let Some(f) = self
                     .node(&path)
                     .and_then(|n| n.handlers.on_drag_end.clone())
                     .or(fallback)
-                else {
-                    return moved_text;
-                };
-                if moved_text {
-                    one.chain_step(|one| f(app.states(), outcome, one));
-                } else {
-                    f(app.states(), outcome, one);
+                {
+                    if ran {
+                        one.chain_step(|one| f(app.states(), outcome, one));
+                    } else {
+                        f(app.states(), outcome, one);
+                    }
+                    ran = true;
                 }
-                true
+                let finish_path = blocked_end.or_else(|| {
+                    (outcome != crate::DragOutcome::Resumed)
+                        .then(|| self.take_suspended_app_drag_for_end(&path))
+                        .flatten()
+                });
+                if let Some(end_path) = finish_path {
+                    let mut ended = false;
+                    let end_outcome = rune_el::app_drag::PayloadDragOutcome::HandedOff;
+                    if ran {
+                        one.chain_step(|one| {
+                            ended = self.deliver_app_drag_end(app, &end_path, end_outcome, one);
+                        });
+                    } else {
+                        ended = self.deliver_app_drag_end(app, &end_path, end_outcome, one);
+                    }
+                    ran |= ended;
+                }
+                ran || resumed
             }
             Action::Files(event) => self.run_files(app, event, one),
             Action::AppDrag(event) => self.run_app_drag(app, *event, one),

@@ -882,3 +882,27 @@ mod focus_step_and_scroll {
         assert!(!popup_el(&rt, first, "step-parent").focused);
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "host_shared_focus_tests.rs"]
+mod focus_tests;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "host_shared_modal_tests.rs"]
+mod modal_tests;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "host_shared_window_tests.rs"]
+mod shared_window_tests;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "host_shared_keymap_tests.rs"]
+mod keymap_tests;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "host_shared_requests_tests.rs"]
+mod requests_tests;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "host_system_settings_tests.rs"]
+mod system_settings_tests;

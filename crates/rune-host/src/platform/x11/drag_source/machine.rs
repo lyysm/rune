@@ -209,6 +209,9 @@ fn position_redundant(
                         target: old.target,
                         source_window: s.data.source_window,
                     });
+                    if old.accepted_action.to_drag_operation().is_some() {
+                        out.push(Effect::ActionChanged { drag_id: s.data.drag_id, action: None });
+                    }
                 }
                 if let Some(t) = effective_target {
                     out.push(Effect::SendEnter {
@@ -263,8 +266,13 @@ fn position_redundant(
                         return out;
                     }
                     h.waiting_status = false;
+                    let prev_op = h.accepted_action.to_drag_operation();
                     h.accepted = accepted;
                     h.accepted_action = if accepted { action } else { XdndAction::None };
+                    let next_op = h.accepted_action.to_drag_operation();
+                    if next_op != prev_op {
+                        out.push(Effect::ActionChanged { drag_id: s.data.drag_id, action: next_op });
+                    }
                     h.suppress_rect = if accepted && !want_position { suppress_rect } else { None };
                     if let Some(pm) = h.pending_move.take() {
                         try_send_position(
@@ -368,6 +376,11 @@ fn position_redundant(
                 cancel_active(state, DragOutcome::Escaped, true, &mut out);
             }
         }
+        Event::ResumeInApp => {
+            if matches!(state, State::Dragging(_)) {
+                cancel_active(state, DragOutcome::Resumed, true, &mut out);
+            }
+        }
         Event::SelectionRequest { requestor, selection, target_atom, property, time } => {
             out = transfer::serve_request(state, atoms, requestor, selection, target_atom, property, time);
         }
@@ -397,9 +410,13 @@ fn position_redundant(
                 if let Some(h) = s.hover.as_mut()
                     && h.waiting_status
                 {
+                    let prev_op = h.accepted_action.to_drag_operation();
                     h.waiting_status = false;
                     h.accepted = false;
                     h.accepted_action = XdndAction::None;
+                    if prev_op.is_some() {
+                        out.push(Effect::ActionChanged { drag_id: s.data.drag_id, action: None });
+                    }
                     h.suppress_rect = None;
                     if let Some(pm) = h.pending_move.take() {
                         try_send_position(

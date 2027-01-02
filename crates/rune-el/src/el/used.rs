@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "macos")]
 #[doc(hidden)] pub static USED_TIFF_TO_PNG: AtomicBool = AtomicBool::new(false);
 /// Set by `Tx::snapshot_static_html` and `Tx::snapshot_static_html_erased`.
-#[cfg(any(feature = "static-html-snapshot", any(test, feature = "test-helpers")))]
+#[cfg(any(feature = "static-html-snapshot", all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"), test, feature = "test-helpers"))]
 #[doc(hidden)] pub static USED_STATIC_HTML_SNAPSHOT: AtomicBool = AtomicBool::new(false);
 /// Set by file-dialog, photo-picker, and `FileDialogs` builders.
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
@@ -155,7 +155,7 @@ static USED_RETAINED_REGION: AtomicBool = AtomicBool::new(false);
 /// Marks the static-HTML snapshot subsystem used.
 #[inline(always)]
 #[doc(hidden)] pub fn mark_static_html_snapshot() {
-    #[cfg(any(feature = "static-html-snapshot", any(test, feature = "test-helpers")))]
+    #[cfg(any(feature = "static-html-snapshot", all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "headless"), test, feature = "test-helpers"))]
     USED_STATIC_HTML_SNAPSHOT.store(true, Ordering::Relaxed);
 }
 
@@ -245,6 +245,23 @@ static USED_RETAINED_REGION: AtomicBool = AtomicBool::new(false);
 #[inline(always)]
 #[doc(hidden)] pub fn mark_frame_capture() {
     USED_FRAME_CAPTURE.store(true, Ordering::Release);
+}
+
+/// Marks the offscreen layer latch required by `t` for `El::transition` and
+/// `Cx::default_transition`: shader-backed layer effects for blur or scale (including GPU
+/// `LayerTransform::Affine` presence-scale hoisting), isolation-only for any other non-`none`
+/// transition, and nothing for `Transition::none()`.
+#[inline(always)]
+pub(crate) fn mark_transition(t: &rune_motion::Transition) {
+    if t.insertion.blur > 0.0
+        || t.removal.blur > 0.0
+        || t.insertion.scale != 1.0
+        || t.removal.scale != 1.0
+    {
+        rune_core::render_used::mark_layer_effects();
+    } else if *t != rune_motion::Transition::none() {
+        rune_core::render_used::mark_layer_isolation();
+    }
 }
 
 /// Marks 2D virtual-grid layout (`El::virtual_grid*`) used so 1-column `virtual_rows` keeps

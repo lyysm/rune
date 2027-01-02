@@ -257,6 +257,10 @@ impl PopupContent {
         if self.autofocus_applied {
             return (false, false);
         }
+        if self.inner.core().has_focus() {
+            self.autofocus_applied = true;
+            return (false, false);
+        }
         let mut applied = false;
         let mutated = self.with_driver(state, &mut |core, app| {
             if core.focus_autofocus(app) {
@@ -280,6 +284,7 @@ impl PopupContent {
         srgb_blend: bool,
         now: Instant,
     ) -> bool {
+        self.sync_idle_clock(now);
         let scale = sanitize_scale_factor(scale_factor);
         let env_changed = self.last_rect != Some(rect)
             || (self.last_scale - scale).abs() > f32::EPSILON
@@ -334,6 +339,9 @@ impl PopupContent {
         let env_changed = rect_changed || scale_changed || dark_changed || srgb_changed;
         let was_rebuild = self.dirty == ContentDirty::NeedsRebuild;
         let before = self.inner.paint_count();
+        if matches!(self.motion, PopupMotionState::Idle) {
+            self.sync_idle_clock(now);
+        }
         let gap = self.motion.gap_for_frame(now);
         let mut mutated = self.with_driver(state, &mut |core, app| {
             let _ = core.frame_after_gap(app, gap);
@@ -386,6 +394,9 @@ impl PopupContent {
         let mut stepped = false;
         let mut mutated = false;
         if needs_frame {
+            if matches!(self.motion, PopupMotionState::Idle) {
+                self.sync_idle_clock(now);
+            }
             let gap = self.motion.gap_for_frame(now);
             mutated |= self.with_driver(state, &mut |core, app| {
                 let _ = core.frame_after_gap(app, gap);
@@ -701,6 +712,11 @@ impl PopupContent {
                         queued = true;
                         return;
                     }
+                    let pressed = matches!(event, PhysicalInput::Key { pressed: true, .. });
+                    let keep_logical = pressed || core.wants_key_up();
+                    let key = key.filter(|ev| {
+                        keep_logical && (core.media_keys() || !matches!(ev.key, Key::Media(_)))
+                    });
                     let is_plain_escape = matches!(
                         event,
                         PhysicalInput::Key { pressed: true, repeat: false, .. }

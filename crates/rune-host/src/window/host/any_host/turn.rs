@@ -202,7 +202,7 @@ impl Host {
 
     #[doc(hidden)] pub fn terminate_in_turn(&mut self) {
         self.shutdown_stall_present();
-        self.idle_inhibit.release(); self.release_shortcuts_inhibit();
+        self.idle_inhibit.release(); self.draw_while_covered.release(); self.release_shortcuts_inhibit();
         self.reset_frame_hold();
         self.app.clear_menu_focus();
         self.peer_guard = None;
@@ -542,6 +542,7 @@ impl Host {
             self.app.rt_mut().refuse_payment("cannot open a payment sheet while the window is hidden");
         }
         self.hidden_input(event_loop);
+        if !self.gpu_loss_failed() { self.apply_pending_drag_image(); }
         #[cfg(target_os = "macos")]
         self.run_macos_post_frame_chores();
         self.a11y_turn();

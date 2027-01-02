@@ -332,6 +332,8 @@ impl LayersScanReuseFxExt for crate::Renderer {
                     _ => {
                         if let Some(t) = fx.targets.get_mut(index).and_then(Option::as_mut) {
                             t.invalidate_render_reuse();
+                            t.encoded_lost_gen = ctx.lost_gen;
+                            t.encoded_error_gen = ctx.error_gen;
                         }
                         states.push(REUSE_OTHER);
                         sigs.push(None);
@@ -526,7 +528,10 @@ impl LayersScanReuseFxExt for crate::Renderer {
                         }
                     }
                     if !t.skip_render {
-                        layers.slabs.reupload_projection_if_unconfirmed(slot, ctx, &mut core.descriptor_commit);
+                        // Stage `rect` itself, not just unconfirmed bytes: a prior `RELATIVE_BIT`
+                        // reuse or donor swap skipped `paint_layers`'s projection write and left
+                        // this slot confirmed with its previous origin.
+                        layers.slabs.write_projection_cached(slot, rect, ctx, &mut core.descriptor_commit);
                     }
                     layers.slabs.reupload_quad_if_unconfirmed(slot, ctx, &mut core.descriptor_commit);
                     if reseed {

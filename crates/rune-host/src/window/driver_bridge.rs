@@ -131,6 +131,11 @@ use crate::time::Instant;
         self.driver(|rt, app| rt.peek_app_drag_out_item(app))
     }
 
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    fn peek_app_drag_preview_el(&mut self) -> Option<rune_el::El> {
+        self.driver(|rt, app| rt.peek_app_drag_preview_el(app))
+    }
+
     fn pointer_down(&mut self, x: f32, y: f32) {
         self.driver(|rt, app| rt.pointer_down(app, x, y));
     }

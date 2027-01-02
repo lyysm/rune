@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 class FakeNode {
@@ -186,6 +187,7 @@ class FakeNode {
                     if (sel === 'a[target="_blank"]') return child.tagName === 'A' && child.target === '_blank';
                     if (sel === 'a[href]') return child.tagName === 'A' && typeof child.href === 'string' && child.href.length > 0;
                     if (sel === '[data-rune-static]') return child.hasAttribute('data-rune-static');
+                    if (sel === '[data-rune-key]') return child.hasAttribute('data-rune-key');
                     if (sel === '[id]') return child.hasAttribute('id');
                     if (sel.startsWith('#')) return child.id === unescapeCssId(sel.slice(1));
                     return child.tagName === sel.toUpperCase();
@@ -11428,6 +11430,187 @@ test('holdStaticForA11y keeps [data-rune-static] until first syncA11y flush or e
     }
 });
 
+test('static_queue.js captures pre-boot input and presented() hands off text, selection, presses, keys, and focus by data-rune-key', () => {
+    const queueSrc = readFileSync(new URL('../../../../rune-el/src/runtime/static_queue.js', import.meta.url), 'utf8');
+    const markEl = el => { el.nodeType = 1; return el; };
+
+    // 1. Full queue hand-over: typed text + backward selection -> Enter -> button click (no double-fire) -> focus by key.
+    {
+        const { doc, body, win, events, h } = setup({ page: true });
+        const rafQueue = [];
+        const savedRaf = globalThis.requestAnimationFrame;
+        const savedCustomEvent = globalThis.CustomEvent;
+        Object.defineProperty(globalThis, 'requestAnimationFrame', {
+            value: fn => { rafQueue.push(fn); return rafQueue.length; },
+            configurable: true,
+            writable: true,
+        });
+        Object.defineProperty(globalThis, 'CustomEvent', {
+            value: class CustomEvent { constructor(type, init) { this.type = type; this.bubbles = !!init?.bubbles; } },
+            configurable: true,
+            writable: true,
+        });
+        try {
+            h.lastScrollAt = -1000;
+            doc.append(body);
+            markEl(body);
+            win.document = doc;
+            doc.body = body;
+
+            const staticStyle = markEl(doc.createElement('style'));
+            staticStyle.setAttribute('data-rune-static', '');
+            const staticScript = markEl(doc.createElement('script'));
+            staticScript.setAttribute('data-rune-static', '');
+            staticScript.setAttribute('data-rune-static-queue', '');
+            const staticRoot = markEl(doc.createElement('main'));
+            staticRoot.setAttribute('data-rune-static', '');
+
+            const search = markEl(doc.createElement('input'));
+            search.setAttribute('data-rune-key', 'root/search');
+            search.defaultValue = '';
+            const bio = markEl(doc.createElement('textarea'));
+            bio.setAttribute('data-rune-key', 'root/bio');
+            bio.defaultValue = '';
+            const submit = markEl(doc.createElement('button'));
+            submit.setAttribute('data-rune-key', 'root/submit');
+            const submitSpan = markEl(doc.createElement('span'));
+            submit.append(submitSpan);
+            const disBtn = markEl(doc.createElement('button'));
+            disBtn.setAttribute('data-rune-key', 'root/disabled');
+            disBtn.disabled = true;
+
+            staticRoot.append(search, bio, submit, disBtn);
+            body.append(staticStyle, staticScript, staticRoot);
+
+            new Function('window', queueSrc)(win);
+            assert.ok(win.__runeStaticQueue, 'static queue must attach to window');
+            // Idempotent re-run.
+            const firstQueue = win.__runeStaticQueue;
+            new Function('window', queueSrc)(win);
+            assert.equal(win.__runeStaticQueue, firstQueue);
+
+            // Type in single-line input with backward selection, then press Enter.
+            search.value = 'rune';
+            search.selectionStart = 1;
+            search.selectionEnd = 4;
+            search.selectionDirection = 'backward';
+            doc.dispatchEvent({ type: 'keydown', target: search, key: 'e', code: 'KeyE' });
+            doc.dispatchEvent({ type: 'input', target: search });
+            doc.dispatchEvent({ type: 'keydown', target: search, key: 'Enter', code: 'Enter' });
+
+            // Plain Enter in textarea is NOT queued as a key; Ctrl+Enter IS queued.
+            bio.value = 'hi\n';
+            bio.selectionStart = 3;
+            bio.selectionEnd = 3;
+            doc.dispatchEvent({ type: 'input', target: bio });
+            doc.dispatchEvent({ type: 'keydown', target: bio, key: 'Enter', code: 'Enter' });
+            doc.dispatchEvent({ type: 'keydown', target: bio, key: 'Enter', code: 'Enter', ctrlKey: true });
+
+            // Tab and disabled button clicks are ignored; Enter + click on button fires once (via click).
+            doc.dispatchEvent({ type: 'keydown', target: submit, key: 'Tab', code: 'Tab' });
+            doc.dispatchEvent({ type: 'click', target: disBtn, button: 0 });
+            doc.dispatchEvent({ type: 'keydown', target: submit, key: 'Enter', code: 'Enter' });
+            doc.dispatchEvent({ type: 'click', target: submitSpan, button: 0 });
+            // Text node target inside button also resolves to the button.
+            doc.dispatchEvent({ type: 'click', target: { nodeType: 3, parentElement: submitSpan }, button: 0 });
+            submit.focus();
+
+            bridge.syncA11y(h, JSON.stringify([
+                { k: 'button', p: 'root/submit', r: [0, 0, 80, 32], t: 'Go' },
+            ]));
+            const liveSubmit = h.a11yByPath.get('root/submit');
+            assert.ok(liveSubmit);
+
+            events.length = 0;
+            bridge.presented(h);
+            while (rafQueue.length) rafQueue.shift()();
+
+            assert.equal(win.__runeStaticQueue, undefined, 'queue must be removed on hand-over');
+            assert.equal(staticStyle.parentElement, null);
+            assert.equal(staticScript.parentElement, null);
+            assert.equal(search.hasAttribute('data-rune-key'), false);
+            assert.equal(submit.hasAttribute('data-rune-key'), false);
+            assert.equal(doc.activeElement, liveSubmit, 'DOM focus must move to live mirror button by key without id');
+
+            assert.deepEqual(events, [
+                { kind: 'a11y_value', path: 'root/search', text: 'rune', replay: true, anchor: 4, focus: 1 },
+                { kind: 'key', key: 'Enter', code: 'Enter', shift: false, ctrl: false, alt: false, meta: false, repeat: false, replay: true },
+                { kind: 'a11y_value', path: 'root/bio', text: 'hi\n', replay: true, anchor: 3, focus: 3 },
+                { kind: 'key', key: 'Enter', code: 'Enter', shift: false, ctrl: true, alt: false, meta: false, repeat: false, replay: true },
+                { kind: 'a11y_press', path: 'root/submit', replay: true },
+                { kind: 'a11y_press', path: 'root/submit', replay: true },
+                { kind: 'a11y_focus', path: 'root/submit', replay: true },
+            ]);
+
+            // Listeners are detached after hand-over.
+            doc.dispatchEvent({ type: 'click', target: submit, button: 0 });
+            assert.equal(firstQueue.events.length, 0);
+        } finally {
+            Object.defineProperty(globalThis, 'requestAnimationFrame', { value: savedRaf, configurable: true, writable: true });
+            Object.defineProperty(globalThis, 'CustomEvent', { value: savedCustomEvent, configurable: true, writable: true });
+            bridge.destroy(h);
+        }
+    }
+
+    // 2. Fallback without static_queue.js: changed field transfers value + selection, unchanged field is skipped,
+    // and DOM focus stays on the active text proxy when the runtime activates it synchronously (h.key === focusedKey).
+    {
+        const { doc, body, events, h } = setup({ page: false });
+        const rafQueue = [];
+        const savedRaf = globalThis.requestAnimationFrame;
+        const savedCustomEvent = globalThis.CustomEvent;
+        Object.defineProperty(globalThis, 'requestAnimationFrame', {
+            value: fn => { rafQueue.push(fn); return rafQueue.length; },
+            configurable: true,
+            writable: true,
+        });
+        Object.defineProperty(globalThis, 'CustomEvent', {
+            value: class CustomEvent { constructor(type, init) { this.type = type; this.bubbles = !!init?.bubbles; } },
+            configurable: true,
+            writable: true,
+        });
+        try {
+            doc.append(body);
+            const staticRoot = markEl(doc.createElement('div'));
+            staticRoot.setAttribute('data-rune-static', '');
+            const search = markEl(doc.createElement('input'));
+            search.setAttribute('data-rune-key', 'root/search');
+            search.defaultValue = 'old';
+            search.value = 'new query';
+            search.selectionStart = 4;
+            search.selectionEnd = 9;
+            const untouched = markEl(doc.createElement('input'));
+            untouched.setAttribute('data-rune-key', 'root/untouched');
+            untouched.defaultValue = 'same';
+            untouched.value = 'same';
+            staticRoot.append(search, untouched);
+            body.append(staticRoot);
+            search.focus();
+
+            const origSend = h.send;
+            h.send = msg => {
+                origSend(msg);
+                if (msg.kind === 'a11y_value' && msg.path === 'root/search') {
+                    bridge.sync(h, 'root/search', 'new query', 0, 4, 9, false);
+                    bridge.activate(h);
+                }
+            };
+
+            events.length = 0;
+            bridge.presented(h);
+            while (rafQueue.length) rafQueue.shift()();
+
+            assert.deepEqual(events, [
+                { kind: 'a11y_value', path: 'root/search', text: 'new query', replay: true, anchor: 4, focus: 9 },
+            ]);
+            assert.equal(doc.activeElement, h.field, 'active text proxy keeps DOM focus');
+        } finally {
+            Object.defineProperty(globalThis, 'requestAnimationFrame', { value: savedRaf, configurable: true, writable: true });
+            Object.defineProperty(globalThis, 'CustomEvent', { value: savedCustomEvent, configurable: true, writable: true });
+            bridge.destroy(h);
+        }
+    }
+});
 test('takeWheelMeta queues DOM_DELTA_PIXEL metadata in FIFO order, delta-matches safely, evicts capture-stopped entries, and preserves forwarded wheelDelta', async () => {
     const { win, canvas, h } = setup();
     const out = new Float64Array(5);
@@ -19123,6 +19306,207 @@ test('NativeView data-rune-forwards-keys forwards unhandled non-composing keydow
         h.nativeViews.dispatchEvent(escEv);
         assert.equal(events.filter(e => e.kind === 'key').length, 2);
         assert.equal(escEv.defaultPrevented, false);
+    } finally {
+        bridge.destroy(h);
+    }
+});
+
+test('focusA11y targets the semantic element for scrollable containers instead of role=none wrappers (#13938)', () => {
+    const { canvas, h } = setup();
+    const findById = (root, id) => {
+        if (!root || !id) return null;
+        if (root.id === id) return root;
+        for (const child of root.children || []) {
+            const hit = findById(child, id);
+            if (hit) return hit;
+        }
+        return null;
+    };
+    try {
+        bridge.syncA11y(h, JSON.stringify([
+            { k: 'group', g: 'div', o: 'dialog', p: '#0/dlg', r: [10, 10, 320, 200], sc: [0, 24], t: 'Settings', mo: true },
+            { k: 'button', p: '#0/dlg/save', a: 0, r: [20, 40, 80, 28], t: 'Save' },
+            { k: 'group', g: 'section', o: 'region', i: 'rows-region', p: '#0/rows', r: [10, 220, 320, 120], sc: [0, 8], t: 'Rows' },
+            { k: 'group', g: 'ul', i: 'nav-list', p: '#0/list', r: [10, 350, 220, 100], sc: [0, 16], t: 'Sections' },
+            { k: 'group', g: 'li', p: '#0/list/i0', a: 3, r: [10, 350, 220, 24] },
+            { k: 'group', g: 'ol', p: '#0/steps', r: [240, 350, 220, 100], sc: [0, 12], st: 1, t: 'Steps' },
+            { k: 'group', g: 'li', p: '#0/steps/i0', a: 5, r: [240, 350, 220, 24] },
+        ]));
+
+        // 1. Scrolling dialog (no explicit id): points at the outer dialog, not its role=none wrapper.
+        const dlg = h.a11yNodes.get('div:#0/dlg');
+        assert.equal(dlg.getAttribute('role'), 'dialog');
+        assert.equal(dlg._scrollContent.getAttribute('role'), 'none');
+        bridge.focusA11y(h, JSON.stringify({ p: '#0/dlg', o: 'dialog', t: 'Settings', r: [10, 10, 320, 200] }));
+        const dlgActiveId = canvas.getAttribute('aria-activedescendant');
+        assert.ok(dlgActiveId);
+        const dlgTarget = findById(h.a11y, dlgActiveId);
+        assert.equal(dlgTarget, dlg);
+        assert.equal(dlgTarget.getAttribute('role'), 'dialog');
+        assert.equal(dlgTarget.getAttribute('aria-label'), 'Settings');
+        assert.equal(dlg._scrollContent.getAttribute('id'), null);
+
+        // Scroll offset updates and toggling scroll off/on keep focus on the same outer dialog node.
+        bridge.syncA11y(h, JSON.stringify({
+            p: 1,
+            u: [{ k: 'group', g: 'div', o: 'dialog', p: '#0/dlg', r: [10, 10, 320, 200], sc: [0, 64], t: 'Settings', mo: true }],
+        }));
+        assert.equal(canvas.getAttribute('aria-activedescendant'), dlgActiveId);
+        assert.equal(dlg._scrollContent.style.transform, 'translate3d(0px,-64px,0)');
+
+        bridge.syncA11y(h, JSON.stringify({
+            p: 1,
+            u: [{ k: 'group', g: 'div', o: 'dialog', p: '#0/dlg', r: [10, 10, 320, 200], t: 'Settings', mo: true }],
+        }));
+        assert.equal(dlg._scrollContent, null);
+        assert.equal(canvas.getAttribute('aria-activedescendant'), dlgActiveId);
+
+        bridge.syncA11y(h, JSON.stringify({
+            p: 1,
+            u: [{ k: 'group', g: 'div', o: 'dialog', p: '#0/dlg', r: [10, 10, 320, 200], sc: [0, 12], t: 'Settings', mo: true }],
+        }));
+        assert.equal(dlg._scrollContent.getAttribute('role'), 'none');
+        assert.equal(canvas.getAttribute('aria-activedescendant'), dlgActiveId);
+        assert.equal(dlg._scrollContent.getAttribute('id'), null);
+
+        // 2. Nested focusable child inside the scrolling dialog still resolves directly to the child,
+        //    and leaving the dialog clears its auto-generated id.
+        const saveBtn = h.a11yNodes.get('button:#0/dlg/save');
+        bridge.focusA11y(h, JSON.stringify({ p: '#0/dlg/save', o: 'button', t: 'Save', r: [20, 40, 80, 28] }));
+        assert.equal(findById(h.a11y, canvas.getAttribute('aria-activedescendant')), saveBtn);
+        assert.equal(dlg.getAttribute('id'), null);
+
+        // 3. Scrolling region with an explicit id reuses that outer id.
+        const rows = h.a11yNodes.get('section:#0/rows');
+        bridge.focusA11y(h, JSON.stringify({ p: '#0/rows', o: 'region', t: 'Rows', r: [10, 220, 320, 120] }));
+        assert.equal(canvas.getAttribute('aria-activedescendant'), 'rows-region');
+        assert.equal(findById(h.a11y, 'rows-region'), rows);
+        assert.equal(rows._scrollContent.getAttribute('id'), null);
+
+        // 4. Scrolling ul and ol keep targeting the inner semantic UL/OL rather than the role=none viewport.
+        const listOuter = h.a11yNodes.get('ul:#0/list');
+        bridge.focusA11y(h, JSON.stringify({ p: '#0/list', o: 'list', t: 'Sections', r: [10, 350, 220, 100] }));
+        assert.equal(canvas.getAttribute('aria-activedescendant'), 'nav-list');
+        assert.equal(findById(h.a11y, 'nav-list'), listOuter._scrollContent);
+        assert.equal(listOuter._scrollContent.tagName, 'UL');
+        assert.equal(listOuter._scrollContent.getAttribute('aria-label'), 'Sections');
+        assert.equal(listOuter.getAttribute('id'), null);
+
+        // Toggling scroll off and back on resyncs focus onto the active UL element.
+        bridge.syncA11y(h, JSON.stringify({
+            p: 1,
+            u: [{ k: 'group', g: 'ul', i: 'nav-list', p: '#0/list', r: [10, 350, 220, 100], t: 'Sections' }],
+        }));
+        const plainUl = h.a11yNodes.get('ul:#0/list');
+        assert.equal(plainUl.tagName, 'UL');
+        assert.equal(h.focusMirrorEl, plainUl);
+        assert.equal(canvas.getAttribute('aria-activedescendant'), 'nav-list');
+
+        bridge.syncA11y(h, JSON.stringify({
+            p: 1,
+            u: [{ k: 'group', g: 'ul', i: 'nav-list', p: '#0/list', r: [10, 350, 220, 100], sc: [0, 20], t: 'Sections' }],
+        }));
+        const backOuter = h.a11yNodes.get('ul:#0/list');
+        assert.equal(h.focusMirrorEl, backOuter._scrollContent);
+        assert.equal(backOuter._scrollContent.tagName, 'UL');
+        assert.equal(canvas.getAttribute('aria-activedescendant'), 'nav-list');
+
+        const stepsOuter = h.a11yNodes.get('ol:#0/steps');
+        bridge.focusA11y(h, JSON.stringify({ p: '#0/steps', o: 'list', t: 'Steps', r: [240, 350, 220, 100] }));
+        const stepsTarget = findById(h.a11y, canvas.getAttribute('aria-activedescendant'));
+        assert.equal(stepsTarget, stepsOuter._scrollContent);
+        assert.equal(stepsTarget.tagName, 'OL');
+        assert.equal(stepsTarget.getAttribute('aria-label'), 'Steps');
+        assert.equal(stepsOuter.getAttribute('id'), null);
+    } finally {
+        bridge.destroy(h);
+    }
+});
+
+test('syncA11y sets aria-label on buttons and links with mid-word wrapped positioned runs without losing Ctrl+F spans', () => {
+    const { h } = setup();
+    try {
+        const f = ['sans', 400, 20, 0, false, 'start'];
+        bridge.syncA11y(h, JSON.stringify([
+            // Hyphen wrap inside a single token: position:absolute spans would otherwise add a space.
+            {
+                k: 'button', p: '#0/hyphen', t: 'blue-kite-20270101', r: [0, 0, 90, 40], s: 14, f,
+                u: [{ t: 'blue-kite-', r: [0, 0, 90, 20] }, { t: '20270101', r: [0, 20, 90, 20] }],
+            },
+            // Mid-word Latin wrap and CJK wrap.
+            {
+                k: 'button', p: '#0/latin', t: 'foobar', r: [0, 44, 40, 40], s: 14, f,
+                u: [{ t: 'foo', r: [0, 0, 24, 20] }, { t: 'bar', r: [0, 20, 24, 20] }],
+            },
+            {
+                k: 'button', p: '#0/cjk', t: '日本語テスト', r: [0, 88, 56, 40], s: 14, f,
+                u: [{ t: '日本語', r: [0, 0, 42, 20] }, { t: 'テスト', r: [0, 20, 42, 20] }],
+            },
+            // Link with a mid-word wrap gets aria-label too.
+            {
+                k: 'link', p: '#0/link', h: 'https://example.com', t: 'blue-kite-20270101', r: [0, 132, 90, 40], s: 14, f,
+                u: [{ t: 'blue-kite-', r: [0, 0, 90, 20] }, { t: '20270101', r: [0, 20, 90, 20] }],
+            },
+            // Mid-word wrap combined with an explicit newline collapses ASCII whitespace in aria-label.
+            {
+                k: 'button', p: '#0/mixed', t: 'blue-kite-20270101\nReady', r: [0, 176, 90, 60], s: 14, f,
+                u: [
+                    { t: 'blue-kite-', r: [0, 0, 90, 20] },
+                    { t: '20270101', r: [0, 20, 90, 20] },
+                    { t: 'Ready', r: [0, 40, 50, 20], sb: 1 },
+                ],
+            },
+            // Word-boundary wrap, sibling text nodes, explicit newline (sb: 1), and single-line keep name-from-contents.
+            {
+                k: 'button', p: '#0/words', t: 'alpha beta', r: [0, 240, 60, 40], s: 14, f,
+                u: [{ t: 'alpha ', r: [0, 0, 40, 20] }, { t: 'beta', r: [0, 20, 32, 20] }],
+            },
+            {
+                k: 'button', p: '#0/siblings', t: 'Save Ctrl+S', r: [0, 284, 120, 24], s: 14, f,
+                u: [{ t: 'Save', r: [0, 0, 32, 20] }, { t: 'Ctrl+S', r: [48, 0, 48, 20], sb: 1 }],
+            },
+            {
+                k: 'button', p: '#0/newline', t: 'First\nSecond', r: [0, 312, 100, 40], s: 14, f,
+                u: [{ t: 'First', r: [0, 0, 40, 20] }, { t: 'Second', r: [0, 20, 52, 20], sb: 1 }],
+            },
+            {
+                k: 'button', p: '#0/single', t: 'blue-kite-20270101', r: [0, 356, 160, 24], s: 14, f,
+                u: [{ t: 'blue-kite-20270101', r: [0, 0, 150, 20] }],
+            },
+        ]));
+
+        const hyphen = h.a11yNodes.get('button:#0/hyphen');
+        assert.equal(hyphen.getAttribute('aria-label'), 'blue-kite-20270101');
+        assert.equal(hyphen.children.length, 2);
+        assert.match(hyphen.children[0].style.cssText, /position:absolute;left:0px;top:0px;/);
+        assert.match(hyphen.children[1].style.cssText, /position:absolute;left:0px;top:20px;/);
+
+        assert.equal(h.a11yNodes.get('button:#0/latin').getAttribute('aria-label'), 'foobar');
+        assert.equal(h.a11yNodes.get('button:#0/cjk').getAttribute('aria-label'), '日本語テスト');
+        assert.equal(h.a11yNodes.get('a:#0/link').getAttribute('aria-label'), 'blue-kite-20270101');
+        assert.equal(h.a11yNodes.get('button:#0/mixed').getAttribute('aria-label'), 'blue-kite-20270101 Ready');
+
+        assert.equal(h.a11yNodes.get('button:#0/words').getAttribute('aria-label'), null);
+        assert.equal(h.a11yNodes.get('button:#0/siblings').getAttribute('aria-label'), null);
+        assert.equal(h.a11yNodes.get('button:#0/newline').getAttribute('aria-label'), null);
+        assert.equal(h.a11yNodes.get('button:#0/single').getAttribute('aria-label'), null);
+
+        // Un-wrapping back to a single run via patch clears the synthesized aria-label.
+        bridge.syncA11y(h, JSON.stringify({
+            p: 1,
+            u: [
+                {
+                    k: 'button', p: '#0/hyphen', t: 'blue-kite-20270101', r: [0, 0, 160, 24], s: 14, f,
+                    u: [{ t: 'blue-kite-20270101', r: [0, 0, 150, 20] }],
+                },
+                {
+                    k: 'link', p: '#0/link', h: 'https://example.com', t: 'blue-kite-20270101', r: [0, 132, 160, 24], s: 14, f,
+                    u: [{ t: 'blue-kite-20270101', r: [0, 0, 150, 20] }],
+                },
+            ],
+        }));
+        assert.equal(hyphen.getAttribute('aria-label'), null);
+        assert.equal(h.a11yNodes.get('a:#0/link').getAttribute('aria-label'), null);
     } finally {
         bridge.destroy(h);
     }

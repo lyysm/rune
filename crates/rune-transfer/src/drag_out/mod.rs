@@ -52,11 +52,19 @@ mod png_enc;
 #[doc(hidden)]
 pub use png_enc::{encode_png, encode_png_stored};
 mod drag_image;
-pub use drag_image::DragImage;
+#[doc(hidden)]
+pub use drag_image::DeferredDragImage;
+pub use drag_image::{DragImage, DragImageEl};
 #[cfg(test)]
 use drag_image::Placement;
 mod operation;
 pub use operation::{DragOperation, DragOperations};
+mod resume;
+#[doc(hidden)]
+pub use resume::{RESUME_INSET_PT, ResumeGate, ResumeWindowRect, ShouldResume};
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub use resume::supports_resume_in_app;
 
 /// Whether a host window on this platform starts OS drag sessions (`wayland` selects Linux
 /// Wayland `wl_data_source`; non-Wayland desktop Unix uses X11 XDND v5 when built with `x11`).
@@ -180,6 +188,7 @@ pub struct DragItem {
     operations: u8,
     backing: Option<Color>,
     within_app: bool,
+    resume_in_app: bool,
     files_only: bool,
     on_image: ImageSink,
 }
@@ -198,6 +207,7 @@ impl Default for DragItem {
             operations: DragOperation::Copy.bit(),
             backing: None,
             within_app: false,
+            resume_in_app: false,
             files_only: false,
             on_image: ImageSink::default(),
         }
@@ -450,9 +460,17 @@ impl DragItem {
     /// `snapshot`.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn image_shown(&self, snapshot: Option<&DragImage>) {
-        if let (Some(f), Some(image)) = (&self.on_image.0, self.image.as_ref().or(snapshot)) {
+        let own = self.image.as_ref().filter(|img| !img.is_deferred());
+        if let (Some(f), Some(image)) = (&self.on_image.0, own.or(snapshot)) {
             f(image);
         }
+    }
+
+    /// Replaces or clears the attached [`DragImage`] (used by hosts after resolving
+    /// [`DragImage::el`]).
+    #[doc(hidden)]
+    pub fn set_image(&mut self, image: Option<DragImage>) {
+        self.image = image;
     }
 
     /// Show the drag image composited over `color`, so it's opaque even where the element or
@@ -505,6 +523,45 @@ impl DragItem {
     /// ```
     pub fn within_app(mut self) -> Self {
         self.within_app = true;
+        self
+    }
+
+    /// Resume a suspended in-app payload drag when the pointer re-enters any visible window of
+    /// this process past an 8 pt inset hysteresis margin without releasing the primary button.
+    ///
+    /// Applies to dual `El::on_drag_payload` + `El::drag_out` drags and `Tx::handoff_drag_out`.
+    /// By default, handoff is one-way. If [`Self::within_app`] is also set, `within_app` takes
+    /// precedence and [`Self::resumes_in_app`] returns `false`.
+    ///
+    /// While the OS owns the pointer, the logical in-app drag stays suspended under the same
+    /// `AppDragId`: `on_payload_drag_start` does not re-fire on re-entry, and
+    /// `on_payload_drag_end` fires once at the final end (`Dropped`, `Cancelled`, `Escaped`,
+    /// `ReleasedOutside`, or `HandedOff` if the OS drag ends externally without returning). Each
+    /// OS excursion pairs `on_drag_start` with `on_drag_end`, reporting [`DragOutcome::Resumed`]
+    /// when cancelled by re-entry; leaving again hands back off to a new OS drag session.
+    ///
+    /// Platform support (public OS APIs only):
+    /// - **Windows:** cancels `DoDragDrop` via `IDropSource::QueryContinueDrag`
+    ///   (`DRAGDROP_S_CANCEL`) while `MK_LBUTTON` stays held, then re-captures pointer input on
+    ///   the source window.
+    /// - **Linux X11:** sends `XdndLeave` to any hovered external target, releases the XDND
+    ///   worker's pointer/keyboard grab and drag icon, and resumes in-app dragging.
+    /// - **Linux Wayland:** dual `on_drag_payload` + `drag_out` drags already share one
+    ///   `wl_data_source` across leave and re-enter without ending in [`DragOutcome::Resumed`];
+    ///   explicit `Tx::handoff_drag_out` stays one-way because `wl_data_source.destroy` cannot
+    ///   return an implicit pointer grab mid-press.
+    /// - **macOS (and iOS, Android, web):** stays one-way (`PayloadDragOutcome::HandedOff`);
+    ///   public `NSDraggingSession` / `UIDragInteraction` APIs cannot cancel a drag and return
+    ///   live pointer control while the button stays held.
+    ///
+    /// ```
+    /// # use rune_transfer::DragItem;
+    /// assert!(!DragItem::new().resumes_in_app());
+    /// assert!(DragItem::new().file("/a.png").resume_in_app().resumes_in_app());
+    /// assert!(!DragItem::new().file("/a.png").resume_in_app().within_app().resumes_in_app());
+    /// ```
+    pub fn resume_in_app(mut self) -> Self {
+        self.resume_in_app = true;
         self
     }
 
@@ -574,6 +631,10 @@ impl DragItem {
     pub fn allows_move(&self) -> bool { self.offers(DragOperation::Move) }
     /// Whether the app's own windows take this drag's drop ([`DragItem::within_app`]).
     pub fn drops_within_app(&self) -> bool { self.within_app }
+    /// Whether a handed-off in-app payload drag resumes when re-entering a visible window of this
+    /// app ([`DragItem::resume_in_app`]). Returns `false` when [`DragItem::within_app`] is also
+    /// set.
+    pub fn resumes_in_app(&self) -> bool { self.resume_in_app && !self.within_app }
     /// Whether synthesized plain-text path and generic URL fallbacks are omitted for files
     /// ([`DragItem::files_only`]).
     pub fn is_files_only(&self) -> bool { self.files_only }
@@ -624,6 +685,10 @@ pub enum DragOutcome {
     /// an unaccepted drop (macOS, or Wayland before a drop is performed), or
     /// aborted (timeout, lost display/selection, window closed, never started).
     Cancelled,
+    /// The pointer re-entered a visible window of this app while the primary button stayed held,
+    /// cancelling the OS drag excursion so a suspended in-app payload drag resumed
+    /// ([`DragItem::resume_in_app`]).
+    Resumed,
 }
 
 /// A drag the runtime asked the host to start, inside the pointer event that crossed the
@@ -644,12 +709,24 @@ pub struct DragOutStart {
 }
 
 pub type DragEnds = std::rc::Rc<std::cell::RefCell<Vec<(String, DragOutcome)>>>;
+pub type DragActions = std::rc::Rc<std::cell::RefCell<Vec<(String, Option<DragOperation>)>>>;
+#[doc(hidden)]
+pub type OnDragAction = Box<dyn Fn(Option<DragOperation>)>;
+
+/// Invokes a drag-action callback, catching any panic so an unwinding callback cannot cross an
+/// OS/FFI boundary or corrupt a platform drag loop.
+#[doc(hidden)]
+pub fn report_action(cb: &dyn Fn(Option<DragOperation>), action: Option<DragOperation>) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb(action))).is_err() {
+        eprintln!("rune: drag action callback panicked");
+    }
+}
 
 /// The item's own image, else the snapshot, over the item's backing colour if it has one.
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows", all(unix, not(target_os = "ios"), not(target_os = "android")))), allow(dead_code))]
 pub fn picture(item: &DragItem, snapshot: Option<DragImage>) -> Option<DragImage> {
-    let picture = item.drag_image().cloned().or(snapshot)?;
+    let picture = item.drag_image().filter(|img| !img.is_deferred()).cloned().or(snapshot)?;
     match item.backing() {
         Some(backing) => picture.over(backing).or(Some(picture)),
         None => Some(picture),

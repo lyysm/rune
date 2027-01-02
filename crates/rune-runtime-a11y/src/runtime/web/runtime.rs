@@ -406,6 +406,7 @@ impl WebRuntimeCoreExt for RuntimeCore {
         if flag("native_view") {
             return self.queue_hosted_native_view_key(event_key, code, base, repeat, flag("editable"));
         }
+        let queue_start = self.frame.queue.len();
         let activate = event_key.key == crate::Key::Tab || !self.web_has_text_proxy_focus();
         if let Some(key) = code {
             // Only Space or stray non-editing keys reach here as text (ordinary field typing
@@ -417,6 +418,9 @@ impl WebRuntimeCoreExt for RuntimeCore {
             self.repeat_key(event_key);
         } else {
             self.key(event_key);
+        }
+        if flag("replay") {
+            self.frame.queue.mark_static_replay_from(queue_start);
         }
         activate
     }
@@ -702,7 +706,7 @@ impl WebRuntimeHelpers for RuntimeCore {
     /// for the next: layout, visibility, rows shown, a selection's change) waits for the display.
     fn web_needs_event(action: &Action) -> bool {
         matches!(action, Action::Press(..) | Action::DoublePress(..) | Action::MiddlePress(..) | Action::ModifiedPress(..) | Action::AnyPress(..) | Action::PressWithin(..) | Action::Link(..) | Action::LinkSecondary(..)
-            | Action::SecondaryPress(..) | Action::PrimaryRepost(_) | Action::SecondaryRepost { .. } | Action::LongPress(..) | Action::LongPressDrag(..) | Action::Drag(..) | Action::DragRepeat(..) | Action::DragStart(_) | Action::DragEnd(..) | Action::EdgeDrag(..) | Action::Touch(..) | Action::GestureArena(..) | Action::Dismiss(_) | Action::ScrimWheelDismiss(_)
+            | Action::SecondaryPress(..) | Action::PrimaryRepost(_) | Action::SecondaryRepost { .. } | Action::LongPress(..) | Action::LongPressDrag(..) | Action::Drag(..) | Action::DragRepeat(..) | Action::DragStart(_) | Action::DragAction(..) | Action::DragEnd(..) | Action::EdgeDrag(..) | Action::Touch(..) | Action::GestureArena(..) | Action::Dismiss(_) | Action::ScrimWheelDismiss(_)
             | Action::FieldMenu(..) | Action::Files(_) | Action::Paste(..) | Action::ClipboardRead(..) | Action::PrimarySelectionRead(..) | Action::ClipboardFormats(..) | Action::ClipboardFormatRead(..) | Action::DropFormatRead(..) | Action::FileDialog(..) | Action::AuthSession(..) | Action::UserPresence(..) | Action::Payment(..) | Action::Key { .. }
             | Action::KeyUp(_) | Action::Keymap(_) | Action::Physical(..) | Action::Ime(..) | Action::FinishIme { .. } | Action::Focus(..) | Action::FocusControl(_) | Action::Blur | Action::HostBlur(_)
             | Action::A11y(_, crate::a11y::actions::A11yAct::CustomAction(_)))

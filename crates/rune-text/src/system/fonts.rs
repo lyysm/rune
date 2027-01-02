@@ -180,6 +180,8 @@ impl TextSystem {
             None,
         );
         text.font_state.has_embedded_inter = has_embedded_inter;
+        text.font_state.embedded_inter_pending = has_embedded_inter
+            && text.font_state.family_aliases.resolve_id(&text.font_state.fonts, "Inter").is_none();
         text.font_state.script_fonts_epoch = script_fonts_epoch;
         text.font_state.family_features_epoch = family_features_epoch;
         text.font_state.family_size_adjust_epoch = family_size_adjust_epoch;
@@ -187,6 +189,9 @@ impl TextSystem {
         text.font_state.on_demand_reg_epoch = fonts::on_demand::reg_epoch();
         text.font_state.on_demand_fallback_epoch = fonts::on_demand::fallback_epoch();
         text.follow_full_faces();
+        if text.font_state.maybe_materialize_embedded_inter_for_sans_slot() {
+            text.flush_font_effects();
+        }
         if !text.font_state.slot_system_mono[0] || families.0.contains(',') {
             text.load_installed(families.0);
         }
@@ -310,6 +315,8 @@ impl TextSystem {
             frame_counter: 0,
             last_unicode_line_breaks: crate::engine::break_table::unicode_line_breaks(),
             calibrate_baseline: false,
+            platform_window_scale: 0.0,
+            platform_zoom: 1.0,
             instance_id: next_instance_id(),
             measurer: None,
             measure_config: std::cell::Cell::new(None),

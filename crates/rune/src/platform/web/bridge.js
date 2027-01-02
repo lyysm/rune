@@ -5988,6 +5988,27 @@ function ensureA11yNode(h, item, tag, key, opts = null) {
     return el;
 }
 
+// `position:absolute` blockifies each positioned run span, so browsers insert a space between
+// adjacent positioned runs when computing a control's accessible name from contents. Detect
+// adjacent runs meeting with no separator or ASCII whitespace (mid-word, hyphen, or CJK wraps)
+// so `applyA11yItem` can set `aria-label` while keeping the positioned spans for find-in-page.
+function hasJoinedPositionedRuns(list) {
+    if (!Array.isArray(list) || list.length < 2) return false;
+    for (let i = 1; i < list.length; i++) {
+        const prev = list[i - 1];
+        const cur = list[i];
+        if (cur.sb) continue;
+        const prevPos = Array.isArray(prev.r) && prev.r.length === 4;
+        const curPos = Array.isArray(cur.r) && cur.r.length === 4;
+        if (!prevPos && !curPos) continue;
+        const pt = String(prev.t ?? '');
+        const ct = String(cur.t ?? '');
+        if (!pt || !ct) continue;
+        if (!/[ \t\r\n\f]$/.test(pt) && !/^[ \t\r\n\f]/.test(ct)) return true;
+    }
+    return false;
+}
+
 function applyA11yItem(h, el, item, tag, origin) {
     // Writing `cssText` invalidates the node's style and its layout: only do it when the
     // mirror's item actually moved or changed.
@@ -6142,18 +6163,23 @@ function applyA11yItem(h, el, item, tag, origin) {
     const combobox = item.k === 'button' && item.o === 'combobox';
     const textbox = item.k === 'textbox';
     const rangeControl = item.k === 'button' && (item.o === 'slider' || item.o === 'spinbutton' || item.o === 'scrollbar');
-    const labelOnly = !!item.lo && (item.k === 'button' || item.k === 'link');
-    if (item.k === 'group' || item.k === 'image' || item.k === 'progressbar' || combobox || textbox || rangeControl || (labelOnly && item.k === 'button')) {
-        if (item.t) {
-            if (semEl.getAttribute('aria-label') !== item.t) semEl.setAttribute('aria-label', item.t);
+    const isCtrlLink = item.k === 'button' || item.k === 'link';
+    const labelOnly = !!item.lo && isCtrlLink;
+    const joinedRunsLabel = !labelOnly && isCtrlLink && !combobox && !rangeControl && hasJoinedPositionedRuns(item.u);
+    const ariaLabel = item.t
+        ? (joinedRunsLabel ? item.t.replace(/[ \t\r\n\f]+/g, ' ').trim() : item.t)
+        : '';
+    if (item.k === 'group' || item.k === 'image' || item.k === 'progressbar' || combobox || textbox || rangeControl || ((labelOnly || joinedRunsLabel) && item.k === 'button')) {
+        if (ariaLabel) {
+            if (semEl.getAttribute('aria-label') !== ariaLabel) semEl.setAttribute('aria-label', ariaLabel);
         } else if (semEl.getAttribute('aria-label') !== null) {
             semEl.removeAttribute('aria-label');
         }
     } else if (item.k === 'button') {
         if (el.getAttribute('aria-label') !== null) el.removeAttribute('aria-label');
     } else if (item.k === 'link') {
-        if (labelOnly && item.t) {
-            if (el.getAttribute('aria-label') !== item.t) el.setAttribute('aria-label', item.t);
+        if ((labelOnly || joinedRunsLabel) && ariaLabel) {
+            if (el.getAttribute('aria-label') !== ariaLabel) el.setAttribute('aria-label', ariaLabel);
         } else if (el.getAttribute('aria-label') !== null) {
             el.removeAttribute('aria-label');
         }
@@ -6629,13 +6655,21 @@ function isVisibleInA11yMirror(h, el) {
     return cur === h.a11y;
 }
 
+function mirrorSemanticEl(el) {
+    if (!el) return null;
+    const wrap = el._scrollContent;
+    // Only scrolling ul/ol lists move their role, id, and label onto `_scrollContent`;
+    // other scroll containers keep semantics on `el` and wrap children in `role="none"`.
+    return wrap && wrap.getAttribute('role') !== 'none' ? wrap : el;
+}
+
 function resolveMirrorFocusTarget(h, f, fieldOwns) {
     if (fieldOwns || !f || typeof f.p !== 'string' || !f.p || f.sec || f.sel || f.o === 'textbox') {
         return null;
     }
     const raw = h.a11yByPath.get(f.p);
     if (!raw || raw._a11yAction) return null;
-    const target = raw._scrollContent || raw;
+    const target = mirrorSemanticEl(raw);
     return isVisibleInA11yMirror(h, target) ? target : null;
 }
 
@@ -6677,7 +6711,7 @@ function resyncMirrorFocus(h) {
     const current = h.focusMirrorEl;
     const mapped = h.a11yByPath.get(h.focusLastPath);
     if (current) {
-        const stillSame = mapped === current || mapped?._scrollContent === current;
+        const stillSame = mirrorSemanticEl(mapped) === current;
         if (!stillSame || !isVisibleInA11yMirror(h, current)) {
             focusA11y(h, h.focusLastJson);
         } else if (current.id && h.canvas.getAttribute('aria-activedescendant') !== current.id) {
@@ -8821,16 +8855,114 @@ function isPinnedInExport(el, exported) {
     return false;
 }
 
+function readStaticFieldSelection(el) {
+    try {
+        const s = el.selectionStart;
+        const e = el.selectionEnd;
+        if (typeof s === 'number' && typeof e === 'number' && Number.isFinite(s) && Number.isFinite(e)) {
+            return el.selectionDirection === 'backward' ? { a: e, f: s } : { a: s, f: e };
+        }
+    } catch (_) {}
+    return null;
+}
+
+function drainStaticQueue(win) {
+    const q = win?.__runeStaticQueue;
+    if (!q) return [];
+    try { delete win.__runeStaticQueue; } catch (_) { win.__runeStaticQueue = undefined; }
+    if (typeof q.drain === 'function') {
+        const out = q.drain();
+        return Array.isArray(out) ? out : [];
+    }
+    if (typeof q.stop === 'function') q.stop();
+    return Array.isArray(q.events) ? q.events.splice(0, q.events.length) : [];
+}
+
+function collectStaticReplay(win, exported) {
+    const events = drainStaticQueue(win);
+    const lastValueByKey = new Map();
+    const lastSelByKey = new Map();
+    for (const ev of events) {
+        if (ev && ev.k === 'value' && typeof ev.p === 'string' && ev.p) {
+            lastValueByKey.set(ev.p, typeof ev.v === 'string' ? ev.v : '');
+            if (typeof ev.a === 'number' && typeof ev.f === 'number') {
+                lastSelByKey.set(ev.p, { a: ev.a, f: ev.f });
+            }
+        }
+    }
+    // Also carry any typed text from native static <input>/<textarea> controls when the optional
+    // pre-boot queue script was not installed (e.g. a fragment injected without it).
+    const fields = [];
+    if (exported.tagName === 'INPUT' || exported.tagName === 'TEXTAREA') fields.push(exported);
+    if (typeof exported.querySelectorAll === 'function') {
+        for (const el of exported.querySelectorAll('input, textarea')) fields.push(el);
+    }
+    const prepend = [];
+    for (const el of fields) {
+        const key = el.getAttribute?.('data-rune-key');
+        if (!key || el.disabled || el.readOnly) continue;
+        const val = typeof el.value === 'string' ? el.value : '';
+        const had = lastValueByKey.has(key);
+        const initial = typeof el.defaultValue === 'string' ? el.defaultValue : '';
+        if (had ? lastValueByKey.get(key) === val : val === initial) continue;
+        const sel = readStaticFieldSelection(el);
+        const ev = sel ? { k: 'value', p: key, v: val, a: sel.a, f: sel.f } : { k: 'value', p: key, v: val };
+        lastValueByKey.set(key, val);
+        if (sel) lastSelByKey.set(key, sel);
+        if (had) events.push(ev);
+        else prepend.push(ev);
+    }
+    return { events: prepend.length ? prepend.concat(events) : events, lastSelByKey };
+}
+
+function replayStaticEvents(h, events) {
+    let lastFocusedPath = null;
+    if (typeof h.send !== 'function' || !events.length) return lastFocusedPath;
+    for (const ev of events) {
+        if (!ev || h.disposed) break;
+        if (ev.k === 'value' && typeof ev.p === 'string' && ev.p) {
+            const msg = { kind: 'a11y_value', path: ev.p, text: typeof ev.v === 'string' ? ev.v : '', replay: true };
+            if (typeof ev.a === 'number' && typeof ev.f === 'number') {
+                msg.anchor = ev.a;
+                msg.focus = ev.f;
+            }
+            h.send(msg);
+            lastFocusedPath = ev.p;
+        } else if (ev.k === 'press' && typeof ev.p === 'string' && ev.p) {
+            h.send({ kind: 'a11y_press', path: ev.p, replay: true });
+        } else if (ev.k === 'key' && typeof ev.key === 'string' && ev.key) {
+            if (typeof ev.p === 'string' && ev.p && lastFocusedPath !== ev.p) {
+                h.send({ kind: 'a11y_focus', path: ev.p, replay: true });
+                lastFocusedPath = ev.p;
+            }
+            h.send({
+                kind: 'key',
+                key: ev.key,
+                code: typeof ev.code === 'string' ? ev.code : '',
+                shift: !!ev.shift,
+                ctrl: !!ev.ctrl,
+                alt: !!ev.alt,
+                meta: !!ev.meta,
+                repeat: !!ev.repeat,
+                replay: true,
+            });
+        }
+    }
+    return lastFocusedPath;
+}
+
 function dropStatic(h) {
     const document = handleDoc(h);
     const window = handleWin(h);
     if (h.disposed || h.swapped) return;
     if (h.holdStaticForA11y && !h.a11yFlushed) return;
     const parts = [...document.querySelectorAll('[data-rune-static]')];
-    const exported = parts.find((el) => el.tagName !== 'STYLE');
+    const isMetaPart = (el) => el.tagName === 'STYLE' || el.tagName === 'SCRIPT';
+    const exported = parts.find((el) => !isMetaPart(el));
     if (!exported) {
+        if (window?.__runeStaticQueue) drainStaticQueue(window);
         for (const el of parts) {
-            if (el.tagName === 'STYLE') el.remove();
+            if (isMetaPart(el)) el.remove();
         }
         h.swapped = true;
         return;
@@ -8860,23 +8992,39 @@ function dropStatic(h) {
         }
     }
     let focusedId = null;
+    let focusedKey = null;
+    let focusedIsField = false;
+    let focusedSel = null;
     let focusedInsideStatic = false;
     const active = document.activeElement;
     if (active && active !== document.body && exported.contains?.(active)) {
         focusedInsideStatic = true;
         for (let cur = active; cur && cur !== exported.parentElement; cur = cur.parentElement) {
-            if (cur.id) { focusedId = cur.id; break; }
-            if (cur === exported) break;
+            if (!focusedKey) {
+                const k = cur.getAttribute?.('data-rune-key');
+                if (k) {
+                    focusedKey = k;
+                    if (cur.tagName === 'INPUT' || cur.tagName === 'TEXTAREA') {
+                        focusedIsField = true;
+                        focusedSel = readStaticFieldSelection(cur);
+                    }
+                }
+            }
+            if (!focusedId && cur.id) focusedId = cur.id;
+            if ((focusedId && focusedKey) || cur === exported) break;
         }
     }
+    const { events: replayEvents, lastSelByKey } = collectStaticReplay(window, exported);
     for (const el of parts) {
-        if (el.tagName === 'STYLE') { el.remove(); continue; }
+        if (isMetaPart(el)) { el.remove(); continue; }
         // Out of the page's flow, find, focus and accessibility tree, its ids the mirror's.
         el.style.cssText = 'position:absolute;top:0;left:0;width:0;height:0;overflow:hidden;visibility:hidden;';
         el.inert = true;
         el.setAttribute('aria-hidden', 'true');
         el.removeAttribute('id');
+        el.removeAttribute('data-rune-key');
         for (const named of el.querySelectorAll('[id]')) named.removeAttribute('id');
+        for (const keyed of el.querySelectorAll('[data-rune-key]')) keyed.removeAttribute('data-rune-key');
         el.removeAttribute('data-rune-static');
         el.removeAttribute('data-rune-scroll-y');
         el.setAttribute('data-rune-static-hidden', '');
@@ -8888,12 +9036,39 @@ function dropStatic(h) {
         // page's scroll for that would stop a flick for nothing.
         if (Math.abs(delta) > 2 && typeof window.scrollTo === 'function') window.scrollTo({ top: window.scrollY + delta, behavior: 'instant' });
     }
-    if (focusedInsideStatic) {
-        const target = focusedId && h.a11y.querySelector(`#${cssEscape(focusedId)}`);
-        if (target && typeof target.focus === 'function') {
-            target.focus({ preventScroll: true });
-        } else if (!h.page && typeof h.canvas?.focus === 'function') {
-            h.canvas.focus({ preventScroll: true });
+    const lastFocusedPath = replayStaticEvents(h, replayEvents);
+    if (focusedInsideStatic && !h.disposed) {
+        if (focusedKey) {
+            const prevSel = lastSelByKey.get(focusedKey);
+            const selChanged = focusedIsField && focusedSel && (!prevSel || prevSel.a !== focusedSel.a || prevSel.f !== focusedSel.f);
+            if (typeof h.send === 'function' && (lastFocusedPath !== focusedKey || selChanged)) {
+                const msg = { kind: 'a11y_focus', path: focusedKey, replay: true };
+                if (focusedIsField && focusedSel) {
+                    msg.anchor = focusedSel.a;
+                    msg.focus = focusedSel.f;
+                }
+                h.send(msg);
+            }
+            if (!(h.key && h.key === focusedKey)) {
+                const liveByKey = h.a11yByPath?.get(focusedKey);
+                if (liveByKey) {
+                    focusMirrorNode(h, liveByKey);
+                } else {
+                    const target = focusedId && h.a11y.querySelector(`#${cssEscape(focusedId)}`);
+                    if (target && typeof target.focus === 'function') {
+                        target.focus({ preventScroll: true });
+                    } else if (!h.page && typeof h.canvas?.focus === 'function') {
+                        h.canvas.focus({ preventScroll: true });
+                    }
+                }
+            }
+        } else {
+            const target = focusedId && h.a11y.querySelector(`#${cssEscape(focusedId)}`);
+            if (target && typeof target.focus === 'function') {
+                target.focus({ preventScroll: true });
+            } else if (!h.page && typeof h.canvas?.focus === 'function') {
+                h.canvas.focus({ preventScroll: true });
+            }
         }
     }
 }

@@ -289,6 +289,7 @@ impl HandlersRare {
         count_opt_rc(&self.on_drag, seen, &mut sealed_bytes, &mut sealed_count);
         count_opt_rc(&self.drag_out, seen, &mut sealed_bytes, &mut sealed_count);
         count_opt_rc(&self.on_drag_start, seen, &mut sealed_bytes, &mut sealed_count);
+        count_opt_rc(&self.on_drag_action, seen, &mut sealed_bytes, &mut sealed_count);
         count_opt_rc(&self.on_drag_end, seen, &mut sealed_bytes, &mut sealed_count);
         count_opt_rc(&self.on_at_bottom, seen, &mut sealed_bytes, &mut sealed_count);
         count_opt_rc(&self.on_scroll_snap, seen, &mut sealed_bytes, &mut sealed_count);
@@ -308,6 +309,7 @@ impl HandlersRare {
         count_opt_rc(&self.on_scroll_end_tx, seen, &mut sealed_bytes, &mut sealed_count);
         count_opt_rc(&self.selection_copy, seen, &mut sealed_bytes, &mut sealed_count);
         count_opt_rc(&self.selection_copy_html, seen, &mut sealed_bytes, &mut sealed_count);
+        count_opt_rc(&self.selection_drag_image, seen, &mut sealed_bytes, &mut sealed_count);
         count_opt_rc(&self.on_selection_change, seen, &mut sealed_bytes, &mut sealed_count);
         if let Some(p) = &self.on_paste {
             count_rc(&p.call, seen, &mut sealed_bytes, &mut sealed_count);

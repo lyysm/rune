@@ -33,7 +33,7 @@ impl RuntimeCore {
         Self::new_inner(viewport, env, text, true)
     }
 
-    fn new_inner(viewport: (f32, f32), env: Env, text: TextSystem, scratch: bool) -> Self {
+    fn new_inner(viewport: (f32, f32), env: Env, mut text: TextSystem, scratch: bool) -> Self {
         crate::runtime::host_hooks::ensure_el_hooks();
         if !scratch {
             crate::runtime::host_hooks::install_text_profile_hook();
@@ -45,6 +45,7 @@ impl RuntimeCore {
         scene.set_pixel_scale(env.scale);
         scene.store_mut().set_touch_log_filter(crate::runtime::motion::props::is_spatial_prop);
         scene.set_changed_snapshot_limit(Some(256));
+        text.set_platform_scale(env.scale, 1.0);
         let host = window_requests::HostState::new(viewport, &env);
         let mut edit = caret::TextInputState::new();
         if scratch {
@@ -130,6 +131,7 @@ impl RuntimeCore {
             wheel_glide,
             wheel_curve,
             wheel_line,
+            trackpad_scroll_multiplier,
             trackpad_momentum,
             scroll_physics,
             web_trackpad_bounce,
@@ -142,6 +144,7 @@ impl RuntimeCore {
             capture_panic_location,
             strict_keys,
             on_window_pointer,
+            resources,
         } = core;
         self.commit.panic.set_enabled(recover_panics);
         self.commit.panic.set_capture_location(capture_panic_location);
@@ -179,6 +182,7 @@ impl RuntimeCore {
         self.set_wheel_glide(wheel_glide);
         self.set_wheel_curve(wheel_curve);
         self.set_wheel_line(wheel_line);
+        self.set_trackpad_scroll_multiplier(trackpad_scroll_multiplier);
         if let Some(on) = trackpad_momentum {
             self.set_trackpad_momentum(on);
         }
@@ -192,6 +196,7 @@ impl RuntimeCore {
             self.frame.merge_scene_setup(setup);
         }
         self.set_window_pointer_hook(on_window_pointer);
+        self.set_resources(resources);
     }
 
     /// Effective HTML attribute name for `El::test_id` (`App::test_id_attribute`, default `"data-testid"`).

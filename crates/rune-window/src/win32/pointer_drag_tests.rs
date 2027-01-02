@@ -453,7 +453,8 @@ fn deferred_touch_drag_on_pointer_update_does_not_misclaim_and_balances_end() {
     assert_eq!(win.window_state_lock().promoted_drag_pointer, None);
     assert!(win.window_state_lock().active_rune_pointers.contains(&41));
 
-    // 2. Later `WM_POINTERUPDATE` calls `drag_window()` — must NOT misclaim `promoted_drag_pointer`.
+    // 2. Later `WM_POINTERUPDATE` calls `drag_window()` — must NOT misclaim `promoted_drag_pointer`
+    //    or post a dead `WM_NCLBUTTONDOWN`; instead it starts a manual `touch_drag`.
     skipped.set(0);
     let upd = [touch_info(41, POINTER_FLAG_UPDATE | POINTER_FLAG_INCONTACT)];
     let handled = with_live_window(hwnd as isize, |wd| {
@@ -469,8 +470,9 @@ fn deferred_touch_drag_on_pointer_update_does_not_misclaim_and_balances_end() {
     assert!(handled);
     assert_eq!(skipped.get(), 41);
     assert_eq!(win.window_state_lock().promoted_drag_pointer, None);
-    assert!(win.window_state_lock().dragging);
-    assert_eq!(take_nc_down(hwnd), Some(HTCAPTION as usize));
+    assert!(!win.window_state_lock().dragging);
+    assert!(win.window_state_lock().touch_drag.owns(41));
+    assert_eq!(take_nc_down(hwnd), None);
 
     // 3. Subsequent `WM_POINTERUP` still routes to Rune (`Ended`) instead of forwarding blindly.
     assert!(!should_forward_pointer_to_def_proc(&mut win.window_state_lock(), WM_POINTERUP, 41));

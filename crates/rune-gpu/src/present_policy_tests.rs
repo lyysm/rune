@@ -686,6 +686,7 @@ fn nvidia_kepler_nvk_matches_only_kepler_on_mesa_nvk_vulkan() {
     }
 }
 
+
 #[test]
 fn macos_intel_cpu_fallback_matches_only_intel_on_macos_13_plus() {
     assert_eq!(MIN_MACOS_INTEL_CPU_FALLBACK_MAJOR, 13);

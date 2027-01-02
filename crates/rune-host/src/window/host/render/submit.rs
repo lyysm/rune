@@ -84,8 +84,8 @@ use super::*;
     #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
     let frame_submission = {
         let _submit = StageGuard::enter(FrameStage::Submit);
-        #[cfg(target_os = "windows")]
-        gpu.transition_for_dx12_present(encoder.encoder_mut(), &frame.texture);
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        gpu.transition_for_present(encoder.encoder_mut(), &frame.texture);
         renderer.core.submit_tracked(&gpu.queue, encoder)
     };
     #[cfg(all(target_os = "linux", not(feature = "test-gpu-noop")))]
@@ -157,6 +157,7 @@ use super::*;
                 *drawable = Some(seq);
             }
         }
+        if shown_frame { host.stall_present.attach_main_present_slot(&frame); }
         let native = &mut l.native;
         let caret_was_failed = native.carets.setup_failed();
         native

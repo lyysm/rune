@@ -172,16 +172,17 @@ impl Instance {
                     backend: Backend::Vulkan,
                     message: err.to_string(),
                 },
-                None => not_found_error(Backends::empty(), Backends::empty()),
+                None => not_found_error(Backends::empty(), Backends::empty(), Backends::empty()),
             }));
         };
+        let fallback = options.force_fallback_adapter;
         let res = match options.compatible_surface {
             Some(s) => s
-                .with_raw(|raw| inst.request_adapter(options.power_preference, Some(raw)))
+                .with_raw(|raw| inst.request_adapter_with_fallback(options.power_preference, fallback, Some(raw)))
                 .unwrap_or(Ok(None)),
-            None => inst.request_adapter(options.power_preference, None),
+            None => inst.request_adapter_with_fallback(options.power_preference, fallback, None),
         };
-        ready(classify_vulkan_request_adapter(res).map(Adapter))
+        ready(classify_vulkan_request_adapter(res, fallback).map(Adapter))
     }
 
     pub fn create_surface<'window>(
@@ -249,12 +250,14 @@ impl Instance {
 
 pub(crate) fn classify_vulkan_request_adapter<A>(
     res: Result<Option<A>, VulkanError>,
+    force_fallback: bool,
 ) -> Result<A, RequestAdapterError> {
     match res {
         Ok(Some(adapter)) => Ok(adapter),
-        Ok(None) => Err(not_found_error(Backends::VULKAN, Backends::VULKAN)),
+        Ok(None) if force_fallback => Err(not_found_error(Backends::VULKAN, Backends::empty(), Backends::VULKAN)),
+        Ok(None) => Err(not_found_error(Backends::VULKAN, Backends::VULKAN, Backends::empty())),
         Err(err) if err.is_permanent_absence() => {
-            Err(not_found_error(Backends::empty(), Backends::empty()))
+            Err(not_found_error(Backends::empty(), Backends::empty(), Backends::empty()))
         }
         Err(err) => Err(RequestAdapterError::ProbeFailed {
             backend: Backend::Vulkan,
@@ -263,12 +266,12 @@ pub(crate) fn classify_vulkan_request_adapter<A>(
     }
 }
 
-fn not_found_error(active: Backends, no_adapter: Backends) -> RequestAdapterError {
+fn not_found_error(active: Backends, no_adapter: Backends, no_fallback: Backends) -> RequestAdapterError {
     RequestAdapterError::NotFound {
         active_backends: active,
         requested_backends: Backends::VULKAN,
         supported_backends: Backends::VULKAN,
-        no_fallback_backends: Backends::empty(),
+        no_fallback_backends: no_fallback,
         no_adapter_backends: no_adapter,
         incompatible_surface_backends: Backends::empty(),
     }
@@ -609,33 +612,28 @@ impl Device {
                 .report_validation("RenderPipeline requires an explicit layout");
             return RenderPipeline::new(None, saved_layouts);
         };
+        let label = desc.label.unwrap_or("RenderPipeline");
         let Some((vs_arc, vs_entry)) = self.resolve_stage_module(
+            label,
+            &saved_layouts,
             desc.vertex.module,
             HookShaderStage::Vertex,
             desc.vertex.entry_point,
             desc.vertex.compilation_options.constants,
         ) else {
-            self.0
-                .shared
-                .error_hub
-                .report_validation("RenderPipeline requires a valid vertex shader module");
             return RenderPipeline::new(None, saved_layouts);
         };
         let fs_resolved = match &desc.fragment {
             Some(f) => match self.resolve_stage_module(
+                label,
+                &saved_layouts,
                 f.module,
                 HookShaderStage::Fragment,
                 f.entry_point,
                 f.compilation_options.constants,
             ) {
                 Some(pair) => Some(pair),
-                None => {
-                    self.0
-                        .shared
-                        .error_hub
-                        .report_validation("RenderPipeline requires a valid fragment shader module");
-                    return RenderPipeline::new(None, saved_layouts);
-                }
+                None => return RenderPipeline::new(None, saved_layouts),
             },
             None => None,
         };
@@ -704,16 +702,15 @@ impl Device {
                 .report_validation("ComputePipeline requires an explicit layout");
             return ComputePipeline { raw: None, layouts: saved_layouts };
         };
+        let label = desc.label.unwrap_or("ComputePipeline");
         let Some((module_arc, cs_entry)) = self.resolve_stage_module(
+            label,
+            &saved_layouts,
             desc.module,
             HookShaderStage::Compute,
             desc.entry_point,
             desc.compilation_options.constants,
         ) else {
-            self.0
-                .shared
-                .error_hub
-                .report_validation("ComputePipeline requires a valid compute shader module");
             return ComputePipeline { raw: None, layouts: saved_layouts };
         };
         let module = module_arc.as_ref();

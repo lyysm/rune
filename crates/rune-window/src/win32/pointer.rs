@@ -40,7 +40,7 @@ use self::wm_pointer::{
 #[cfg(test)]
 use self::wm_pointer::{
     MAX_CACHED_POINTER_SOURCES, PointerFrame, cache_pointer_source, dispatch_pointer_sample_batch,
-    inline_or_heap,
+    dispatch_pointer_sample_batch_with_drag, inline_or_heap,
 };
 use super::hooks::{ButtonDownKind, PressPointScope};
 use super::keyboard::layout::LayoutCache;
@@ -59,6 +59,47 @@ pub(crate) const MI_WP_SIGNATURE_MASK: u32 = 0xFFFF_FF00;
 #[inline]
 pub(crate) const fn is_promoted_pointer_extra_info(extra: usize) -> bool {
     (extra as u32) & MI_WP_SIGNATURE_MASK == MI_WP_SIGNATURE
+}
+
+impl super::window::Win32Window {
+    /// Re-acquires Win32 mouse capture and left-button tracking after an external modal loop
+    /// (such as OLE `DoDragDrop` cancelled on re-entry) relinquished capture while the logical
+    /// primary button remains held. Returns `false` if the button is already up or the window is
+    /// unavailable on the event-loop thread.
+    pub(crate) fn recapture_left_button(&self) -> bool {
+        if self.is_destroyed() || !self.in_event_loop_thread() {
+            return false;
+        }
+        let hwnd = self.hwnd();
+        if hwnd.is_null() {
+            return false;
+        }
+        // SAFETY: `GetKeyState` queries the calling thread's synchronous logical key-state table
+        // (matching `MK_LBUTTON`, including when primary/secondary mouse buttons are swapped).
+        let left_held = unsafe {
+            (rune_win32::Win32::UI::Input::KeyboardAndMouse::GetKeyState(
+                i32::from(rune_win32::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON),
+            ) as u16
+                & 0x8000)
+                != 0
+        };
+        if !left_held {
+            return false;
+        }
+        {
+            let mut state = self.window_state_lock();
+            let bit = pressed_button_bit(MouseButton::Left);
+            if (state.mouse.pressed_buttons & bit) == 0 {
+                state.mouse.pressed_buttons |= bit;
+                state.mouse.capture_count = state.mouse.capture_count.saturating_add(1);
+            } else {
+                state.mouse.capture_count = state.mouse.capture_count.max(1);
+            }
+        }
+        // SAFETY: `hwnd` is a live window owned by this UI thread; called after dropping the lock.
+        let _ = unsafe { SetCapture(hwnd) };
+        true
+    }
 }
 
 /// Dispatches mouse, wheel, capture, touch, and pointer messages; returns `None` for other messages.
@@ -346,6 +387,9 @@ pub(crate) unsafe fn handle_pointer_message(
                 if unsafe { handle_wm_pointer(window, msg == WM_POINTERDOWN, wparam, userdata) } {
                     Some(ProcResult::Value(0))
                 } else {
+                    if msg == WM_POINTERUP {
+                        userdata.window_state_lock().touch_drag.cancel_pointer(pointer_id);
+                    }
                     Some(ProcResult::DefWindowProc(wparam))
                 }
             }
@@ -374,6 +418,7 @@ fn set_bounded_pointer_id(list: &mut Vec<u32>, pointer_id: u32, present: bool) {
 pub(super) fn has_active_or_pending_os_drag(state: &WindowState) -> bool {
     state.dragging
         || state.pending_drag.is_some()
+        || state.touch_drag.active.is_some()
         || state.window_flags().contains(WindowFlags::MARKER_IN_SIZE_MOVE)
 }
 
@@ -414,12 +459,16 @@ fn should_forward_pointer_to_def_proc(
             state.promoted_drag_pointer = None;
             state.pending_drag = None;
         }
+        state.touch_drag.cancel_pointer(pointer_id);
         set_rune_pointer_active(state, pointer_id, false);
         set_forwarded_drag_pointer(state, pointer_id, false);
         if has_active_or_pending_os_drag(state) {
             set_forwarded_drag_pointer(state, pointer_id, true);
             return true;
         }
+        return false;
+    }
+    if state.touch_drag.owns(pointer_id) {
         return false;
     }
     if matches_promoted {
@@ -553,6 +602,9 @@ unsafe fn emit_button_down_with_extra(
         }
         if !promoted_drag {
             state.pending_drag = None;
+            if !is_promoted_left {
+                state.touch_drag.active = None;
+            }
         }
         state.mouse.capture_count = state.mouse.capture_count.saturating_add(1);
         state.mouse.pressed_buttons |= pressed_button_bit(button);
@@ -640,3 +692,7 @@ mod drag_tests;
 #[cfg(test)]
 #[path = "pointer_xbutton_tests.rs"]
 mod xbutton_tests;
+
+#[cfg(test)]
+#[path = "touch_drag_tests.rs"]
+mod touch_drag_tests;

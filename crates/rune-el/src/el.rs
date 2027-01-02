@@ -96,7 +96,7 @@ pub use handler_set::{CustomA11yAction, FarFromBottomBasis, Handlers, HandlersMi
 pub use grid::{GridRow, grid};
 pub use handlers::{
     A11yActionHandler, AcceptsDragHandler, AcceptsPayloadHandler, ActionHandler, AnyPressHandler,
-    BackGestureHandler, BoolHandler, ButtonHandler, Drag, DragEndHandler, DragHandler,
+    BackGestureHandler, BoolHandler, ButtonHandler, Drag, DragActionHandler, DragEndHandler, DragHandler,
     DragPayloadHandler, DragPreviewHandler, DropFileHandlesHandler, DropFilesHandler,
     DropTextHandler, EditLens, FieldMenuBuildHandler, FieldMenuPickHandler, GestureArenaHandler,
     HoverOffsetHandler, InputCopyHandler, InputPasteHandler, InputPressHandler, IntoPressHandler,
@@ -110,7 +110,7 @@ pub use handlers::{
     SwipeEdge, SystemContextMenuActionHandler, SystemContextMenuBuildHandler, TouchHandler,
     TxHandler, ValueHandler, VisibleRowsDetailHandler, VisibleRowsHandler, WheelHandler,
 };
-#[doc(hidden)] pub use handlers::{A11yActionFn, A11yTextActionFn, ActionFn, AnimCompleteFn, AnyPressFn, BackGestureFn, DragEndFn, DragFn, DragOutFn, InputKeyFn, MagicTapFn, PointerFn, PointerMotionFn, PointerTelemetry, PressFn, SelectionMenuBuildFn, SelectionMenuPickFn, SetValueFn, StepFn, StepLimitFn, SystemContextMenuActionFn, SystemContextMenuBuildFn, WindowDrag, merge_chain_flags, take_chain_flags};
+#[doc(hidden)] pub use handlers::{A11yActionFn, A11yTextActionFn, ActionFn, AnimCompleteFn, AnyPressFn, BackGestureFn, DragActionFn, DragEndFn, DragFn, DragOutFn, InputKeyFn, MagicTapFn, PointerFn, PointerMotionFn, PointerTelemetry, PressFn, SelectionMenuBuildFn, SelectionMenuPickFn, SetValueFn, StepFn, StepLimitFn, SystemContextMenuActionFn, SystemContextMenuBuildFn, WindowDrag, merge_chain_flags, take_chain_flags};
 #[cfg(any(any(test, feature = "test-helpers"), target_os = "ios"))]
 #[doc(hidden)] pub use handlers::altitude_azimuth_to_tilt;
 #[cfg(any(any(test, feature = "test-helpers"), target_os = "android"))]
@@ -143,7 +143,7 @@ pub use text_spec::{InlineTextStr, IntoTextStr, LineFill, RevealUnit, SealedSpan
 #[doc(hidden)] pub use tx::PreparedRequest;
 #[doc(hidden)]
 pub use tx::{SharedWindowOpen, SharedWindowRequest, WindowTxRequest};
-#[doc(hidden)] pub use tx::{Commit, ElementsReadFn, FocusAsk, FrameDamageReadFn, GpuResourcesRead, LayoutReadFn, LinksReadFn, MenuReturnFocusOp, FullScreenRequest, HoverSnapshot, InputVisualGuard, InputVisualSnapshot, InputVisualSource, KeyedWake, KeyedWakeOp, KeymapSnapshot, KeymapTxOp, MotionSource, PickRead, PresentedReadFn, SelectRequest, SubtreeCaptureFn, SubtreeCaptureRequest, SubtreeCaptureTarget, TraceCalls, innermost_hover_key, normalize_wake_deadline};
+#[doc(hidden)] pub use tx::{Commit, ElementsReadFn, FocusAsk, FrameDamageReadFn, GpuResourcesRead, LayoutReadFn, LinksReadFn, MenuReturnFocusOp, FullScreenRequest, HoverSnapshot, InputVisualGuard, InputVisualSnapshot, InputVisualSource, KeyedWake, KeyedWakeOp, KeymapSnapshot, KeymapTxOp, MotionSource, PickRead, PresentedReadFn, RemoteNotificationRequest, SelectRequest, SubtreeCaptureFn, SubtreeCaptureRequest, SubtreeCaptureTarget, TraceCalls, innermost_hover_key, normalize_wake_deadline};
 pub use tx::{AppHideRequest, DEFAULT_SUBTREE_CAPTURE_MAX_BYTES, InputCause, PressActivation, ScrollAlign, ScrollFling, ScrollGlide, Shell, StandardUndoItem, StandardUndoState, SubtreeCaptureOptions, Tx, WakeKey, WheelForward};
 #[cfg(feature = "test-support")]
 pub use tx::{FocusKind, FocusRequest, KeyedWakeKind, KeyedWakeRequest, Requested, RevealRequest};
@@ -401,6 +401,8 @@ pub type FieldMenuBuildFn = Rc<dyn Fn(crate::states::States<'_>, &crate::FieldMe
 #[doc(hidden)] pub type FieldMenuPickFn = Rc<dyn Fn(crate::states::States<'_>, &str, &crate::FieldMenuContext, &mut Tx)>;
 /// What an `El::selection_copy` element copies for a selection inside it.
 #[doc(hidden)] pub type SelectionCopy = Rc<dyn Fn(&crate::TextSelection) -> Option<String>>;
+/// `El::selection_drag_image`.
+#[doc(hidden)] pub type SelectionDragImageFn = Rc<dyn Fn(crate::states::StatesRef<'_>, &crate::TextSelection) -> Option<crate::DragImage>>;
 /// What an `El::virtual_document_copy` element copies from logical virtual-row endpoints.
 #[doc(hidden)] pub type VirtualDocumentCopyFn = Rc<dyn Fn(&crate::VirtualDocumentCopyRange) -> Option<String>>;
 /// `El::virtual_document_copy` registration: the caller's backing-document revision plus its

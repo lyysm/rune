@@ -22,12 +22,13 @@ use crate::{Action, ActionData, ActionRequest, NodeId, NodeRef, Orientation, Rol
 
 use super::super::context::Context;
 use super::super::roles::{
-    NodeWrapper, SCROLL_TO_VISIBLE_ACTION, aria_current_str, can_be_selected_via_click,
-    custom_attribute_names, scroll_page_actions, supports_scroll_page_action,
+    NodeWrapper, SCROLL_TO_VISIBLE_ACTION, aria_current_str, aria_pos_in_set, aria_set_size,
+    can_be_selected_via_click, custom_attribute_names, scroll_page_actions,
+    supports_scroll_page_action,
 };
 use super::super::table::{
     cell_range, disclosed_by_row, disclosure_level, is_disclosing_row, is_expandable_control,
-    is_visible_rows_container, row_index, supports_disclosing_action, supports_rows,
+    is_visible_rows_container, row_count, row_index, supports_disclosing_action, supports_rows,
     supports_table_headers, table_header,
 };
 use super::super::{ns_str_eq, ns_string, retained_array};
@@ -273,6 +274,9 @@ pub(super) fn selector_allowed(node: &NodeRef<'_>, selector: Sel) -> bool {
     if selector == sel!(isAccessibilitySelected) {
         return NodeWrapper(node).is_item_like();
     }
+    if selector == sel!(accessibilityRowCount) {
+        return row_count(node).is_some();
+    }
     if selector == sel!(accessibilityRows) {
         return supports_rows(node);
     }
@@ -321,7 +325,9 @@ pub(super) fn selector_allowed(node: &NodeRef<'_>, selector: Sel) -> bool {
         || selector == sel!(accessibilityAttributeNames)
     {
         return aria_current_str(node).is_some() || node.language().is_some()
-            || node.keyboard_shortcut().is_some();
+            || node.keyboard_shortcut().is_some()
+            || aria_pos_in_set(node).is_some()
+            || aria_set_size(node).is_some();
     }
     if selector == sel!(accessibilityURL) {
         return node.supports_url();
@@ -369,6 +375,9 @@ pub(super) fn selector_allowed(node: &NodeRef<'_>, selector: Sel) -> bool {
         || selector == sel!(isAccessibilityFocused)
         || selector == sel!(accessibilityNotifiesWhenDestroyed)
         || selector == sel!(isAccessibilitySelectorAllowed:)
+        || selector == sel!(accessibilityArrayAttributeCount:)
+        || selector == sel!(accessibilityArrayAttributeValues:index:maxCount:)
+        || selector == sel!(accessibilityIndexOfChild:)
         || selector == sel!(accessibilityActionNames)
         || selector == sel!(accessibilityPerformAction:)
 }

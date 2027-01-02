@@ -30,6 +30,7 @@ impl PaintKeepCloseCoreExt for RuntimeCore {
                     unshiftable: node_unshiftable_shape,
                     clip_culled: node_clip_culled_shape,
                     needs_images: false,
+                    deferred_mask: false,
                 },
                 open_start.pages as usize,
                 inst_start,
@@ -78,6 +79,7 @@ impl PaintKeepCloseCoreExt for RuntimeCore {
 
     /// Closes the records of the open subtrees node `next`'s parent isn't inside (all of them
     /// for None), with the layers they opened.
+    #[inline(never)]
     fn keep_close(&mut self, parent: Option<Option<usize>>, layers: &mut Vec<(usize, usize, usize)>, active_cache: &mut Option<ActiveCache>, glyph_count: &mut usize) {
         let k = self.paint.keep.or_init();
         if !k.recording || k.in_lifted { return; }

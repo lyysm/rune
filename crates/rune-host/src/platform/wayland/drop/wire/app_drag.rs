@@ -26,6 +26,8 @@ use super::super::machine::{Event, OfferId, OfferInfo, SelectedAction, SurfaceId
 use super::super::watch::{wayland_ids, wayland_surface_id};
 use super::{CONTROLLERS, Controller, QueueState};
 use rune_el::app_drag::AppDragId;
+use crate::platform::wayland::drag_source::icon::PreparedIcon;
+use crate::platform::wayland::drag_source::icon::shm::AppDragIconSurface;
 use crate::platform::wayland::drag_source::machine::MAX_CONCURRENT_WRITERS;
 use crate::platform::wayland::drag_source::mime::OfferedMime;
 use crate::platform::wayland::pipe_write::unix::ActiveWriter;
@@ -50,6 +52,7 @@ struct LiveExternalOffers {
 #[doc(hidden)] pub struct AppDragWire {
     #[doc(hidden)] pub state: AdState,
     #[doc(hidden)] pub sources: FxHashMap<AppDragId, WlDataSource>,
+    icons: FxHashMap<AppDragId, AppDragIconSurface>,
     external: FxHashMap<AppDragId, LiveExternalOffers>,
     writer_done_tx: mpsc::Sender<(AppDragId, bool)>,
     writer_done_rx: mpsc::Receiver<(AppDragId, bool)>,
@@ -65,6 +68,7 @@ impl Default for AppDragWire {
         Self {
             state: AdState::default(),
             sources: FxHashMap::default(),
+            icons: FxHashMap::default(),
             external: FxHashMap::default(),
             writer_done_tx,
             writer_done_rx,
@@ -101,6 +105,9 @@ impl AppDragWire {
         self.state = AdState::Idle;
         for (_, mut ext) in self.external.drain() {
             ActiveWriter::cancel_and_join_all(&mut ext.writers);
+        }
+        for (_, icon) in self.icons.drain() {
+            std::mem::forget(icon);
         }
         for (_, source) in self.sources.drain() {
             std::mem::forget(source);
@@ -142,11 +149,13 @@ impl AppDragWire {
     window: &winit::window::Window,
     drag_id: AppDragId,
     external: Option<ExternalAppDrag>,
+    icon: Option<PreparedIcon>,
 ) {
     let Some((display_ptr, surface_id, surface_obj_id)) = wayland_surface_id(window) else {
         return;
     };
-    let _started = begin_app_drag_inner(display_ptr, surface_id, surface_obj_id, drag_id, external);
+    let _started =
+        begin_app_drag_inner(display_ptr, surface_id, surface_obj_id, drag_id, external, icon);
 }
 
 fn begin_app_drag_inner(
@@ -155,13 +164,14 @@ fn begin_app_drag_inner(
     surface_obj_id: ObjectId,
     drag_id: AppDragId,
     external: Option<ExternalAppDrag>,
+    icon: Option<PreparedIcon>,
 ) -> bool {
     CONTROLLERS.with(|map| {
         let mut map = map.borrow_mut();
         let Some(controller) = map.get_mut(&display_ptr).filter(|c| !c.is_dead()) else {
             return false;
         };
-        controller.begin_app_drag(display_ptr, surface_id, surface_obj_id, drag_id, external)
+        controller.begin_app_drag(display_ptr, surface_id, surface_obj_id, drag_id, external, icon)
     })
 }
 
@@ -261,6 +271,7 @@ impl Controller {
         surface_obj_id: ObjectId,
         drag_id: AppDragId,
         external: Option<ExternalAppDrag>,
+        mut icon: Option<PreparedIcon>,
     ) -> bool {
         if self.state.app_drag.last_attempted == Some(drag_id) {
             return false;
@@ -321,7 +332,21 @@ impl Controller {
                     if let Some(mask) = actions_mask {
                         source.set_actions(DndAction::from_bits_truncate(mask));
                     }
-                    seat_dev.device.start_drag(Some(&source), &origin_wl_surface, None, serial);
+                    let mut icon_surface = icon.take().and_then(|prep| {
+                        self.state
+                            .drag_source
+                            .build_app_drag_icon(self.globals.as_ref(), &qh, &prep)
+                    });
+                    seat_dev.device.start_drag(
+                        Some(&source),
+                        &origin_wl_surface,
+                        icon_surface.as_ref().map(|i| &i.surface),
+                        serial,
+                    );
+                    if let Some(mut icon_surface) = icon_surface.take() {
+                        icon_surface.commit_initial(self.state.app_drag.state.wants_icon_visible());
+                        self.state.app_drag.icons.insert(drag_id, icon_surface);
+                    }
                     self.state.app_drag.sources.insert(drag_id, source);
                     if let Some(ext) = external.take() {
                         self.state.app_drag.external.insert(
@@ -448,6 +473,10 @@ impl QueueState {
         for (_, mut ext) in self.app_drag.external.drain() {
             ActiveWriter::cancel_and_join_all(&mut ext.writers);
         }
+        for (_, icon) in self.app_drag.icons.drain() {
+            drop(icon);
+            self.needs_flush = true;
+        }
         for (_, source) in self.app_drag.sources.drain() {
             source.destroy();
             self.needs_flush = true;
@@ -519,6 +548,19 @@ impl QueueState {
         for effect in effects {
             self.apply_app_drag_effect(effect);
         }
+        self.sync_app_drag_icon_visibility();
+    }
+
+    fn sync_app_drag_icon_visibility(&mut self) {
+        let (drag_id, visible) = match &self.app_drag.state {
+            AdState::Active(s) => (s.drag_id, self.app_drag.state.wants_icon_visible()),
+            AdState::Idle | AdState::Dropped(_) => return,
+        };
+        if let Some(icon) = self.app_drag.icons.get_mut(&drag_id)
+            && icon.set_visible(visible)
+        {
+            self.needs_flush = true;
+        }
     }
 
     fn apply_app_drag_effect(&mut self, effect: AdEffect) {
@@ -552,6 +594,9 @@ impl QueueState {
             AdEffect::DestroySource(drag_id) => {
                 if let Some(mut ext) = self.app_drag.external.remove(&drag_id) {
                     ActiveWriter::cancel_and_join_all(&mut ext.writers);
+                }
+                if self.app_drag.icons.remove(&drag_id).is_some() {
+                    self.needs_flush = true;
                 }
                 if let Some(source) = self.app_drag.sources.remove(&drag_id) {
                     source.destroy();
@@ -633,7 +678,18 @@ impl Dispatch<WlDataSource, AppDragSource> for QueueState {
     surface_obj_id: ObjectId,
     drag_id: AppDragId,
 ) -> bool {
-    begin_app_drag_inner(display_ptr, surface_id, surface_obj_id, drag_id, None)
+    begin_app_drag_inner(display_ptr, surface_id, surface_obj_id, drag_id, None, None)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)] pub fn begin_app_drag_with_icon_for_display(
+    display_ptr: usize,
+    surface_id: SurfaceId,
+    surface_obj_id: ObjectId,
+    drag_id: AppDragId,
+    icon: Option<PreparedIcon>,
+) -> bool {
+    begin_app_drag_inner(display_ptr, surface_id, surface_obj_id, drag_id, None, icon)
 }
 
 #[cfg(any(test, feature = "test-hooks"))]

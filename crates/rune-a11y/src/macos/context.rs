@@ -10,9 +10,10 @@ use std::sync::{Arc, RwLockReadGuard, RwLockWriteGuard};
 use std::sync::atomic::AtomicU64;
 
 use rune_objc::app_kit::{
-    NSAccessibilityPostNotification, NSAccessibilityUIElementDestroyedNotification, NSView,
+    NSAccessibilityPostNotification, NSAccessibilityUIElementDestroyedNotification,
+    NSAccessibilityUnknownRole, NSView,
 };
-use rune_objc::{Retained, Weak};
+use rune_objc::{AnyObject, NO, Retained, Weak, class, msg_send};
 use rune_core::fx::FxHashMap;
 
 use crate::{A11yTree, ActionHandler, ActionRequest, NodeId, SharedA11yTree};
@@ -42,6 +43,9 @@ pub(crate) struct Context {
     pub(crate) tree: SharedA11yTree,
     pub(crate) action_handler: Rc<dyn ActionHandlerNoMut>,
     platform_nodes: RefCell<FxHashMap<NodeId, Retained<PlatformNode>>>,
+    /// Single shared non-element `NSAccessibilityElement` used to keep unmounted slots in
+    /// virtualized `AXRows` arrays aligned to logical indices without allocating per-row peers.
+    row_placeholder: RefCell<Option<Retained<AnyObject>>>,
     /// Per-adapter monotonic timestamp (milliseconds since `AX_QUERY_EPOCH`, biased by `+1` so
     /// `0` means unobserved) updated by external `NSView`, `PlatformNode`, and `CustomActionTarget`
     /// selectors.
@@ -100,6 +104,7 @@ impl Context {
             tree,
             action_handler,
             platform_nodes: RefCell::new(FxHashMap::default()),
+            row_placeholder: RefCell::new(None),
             last_ax_query_ms,
         })
     }
@@ -136,6 +141,25 @@ impl Context {
         }
         drop(platform_nodes);
         removed
+    }
+
+    pub(crate) fn row_placeholder(&self) -> Option<Retained<AnyObject>> {
+        let mut slot = self.row_placeholder.borrow_mut();
+        if let Some(existing) = slot.as_ref() {
+            return Some(existing.clone());
+        }
+        // SAFETY: Allocates a standard AppKit `NSAccessibilityElement` and marks it as a
+        // non-element placeholder with `NSAccessibilityUnknownRole`.
+        let created = unsafe {
+            let allocated: *mut AnyObject = msg_send![class!(NSAccessibilityElement), alloc];
+            let raw: *mut AnyObject = msg_send![allocated, init];
+            let obj = Retained::from_retained(raw)?;
+            let (): () = msg_send![obj.as_ptr(), setAccessibilityRole: NSAccessibilityUnknownRole];
+            let (): () = msg_send![obj.as_ptr(), setAccessibilityElement: NO];
+            obj
+        };
+        *slot = Some(created.clone());
+        Some(created)
     }
 
     pub(crate) fn do_action(&self, request: ActionRequest) {

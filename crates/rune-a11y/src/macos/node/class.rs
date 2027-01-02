@@ -9,9 +9,9 @@ use std::ptr;
 use std::sync::OnceLock;
 
 use rune_objc::app_kit::NSAccessibilityOrientation;
-use rune_objc::foundation::NSThread;
+use rune_objc::foundation::{NSNotFound, NSThread};
 use rune_objc::{
-    AnyObject, BOOL, Class, Imp, NO, NSInteger, NSPoint, NSRange, NSRect, Sel, class,
+    AnyObject, BOOL, Class, Imp, NO, NSInteger, NSPoint, NSRange, NSRect, NSUInteger, Sel, class,
     from_objc_bool, ivar_offset, msg_send_super, objc_bool, register_once, sel,
 };
 
@@ -463,6 +463,45 @@ unsafe extern "C-unwind" fn imp_perform_action(
     }
 }
 
+unsafe extern "C-unwind" fn imp_array_attribute_count(
+    this: *mut AnyObject,
+    _cmd: Sel,
+    attr: *const AnyObject,
+) -> NSUInteger {
+    // SAFETY: `this` is a live `RuneA11yNode` instance dispatched by `objc_msgSend`.
+    let Some(node) = (unsafe { node_ref(this) }) else {
+        return 0;
+    };
+    node.array_attribute_count(attr)
+}
+
+unsafe extern "C-unwind" fn imp_array_attribute_values(
+    this: *mut AnyObject,
+    _cmd: Sel,
+    attr: *const AnyObject,
+    index: NSUInteger,
+    max_count: NSUInteger,
+) -> *mut AnyObject {
+    // SAFETY: `this` is a live `RuneA11yNode` instance dispatched by `objc_msgSend`.
+    let Some(node) = (unsafe { node_ref(this) }) else {
+        return ptr::null_mut();
+    };
+    node.array_attribute_values(attr, index, max_count)
+        .map_or_else(ptr::null_mut, |r| r.autorelease().cast::<AnyObject>())
+}
+
+unsafe extern "C-unwind" fn imp_index_of_child(
+    this: *mut AnyObject,
+    _cmd: Sel,
+    child: *const AnyObject,
+) -> NSUInteger {
+    // SAFETY: `this` is a live `RuneA11yNode` instance dispatched by `objc_msgSend`.
+    let Some(node) = (unsafe { node_ref(this) }) else {
+        return NSNotFound as NSUInteger;
+    };
+    node.index_of_child(child)
+}
+
 unsafe extern "C-unwind" fn imp_is_selector_allowed(
     this: *mut AnyObject,
     _cmd: Sel,
@@ -662,9 +701,37 @@ pub(super) fn class_and_offset() -> (&'static Class, isize) {
                 add_opt_retained!(b, sel!(accessibilityDisclosedRows), disclosed_rows);
                 add_opt_retained!(b, sel!(accessibilityDisclosedByRow), disclosed_by_row);
                 add_bool_ret!(b, sel!(isAccessibilityExpanded), is_expanded);
+                add_isize_ret!(b, sel!(accessibilityRowCount), row_count);
                 add_opt_retained!(b, sel!(accessibilityRows), rows);
                 add_opt_retained!(b, sel!(accessibilityVisibleRows), visible_rows);
                 add_opt_retained!(b, sel!(accessibilitySelectedRows), selected_rows);
+                add_imp!(
+                    b,
+                    sel!(accessibilityArrayAttributeCount:),
+                    unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *const AnyObject) -> NSUInteger,
+                    imp_array_attribute_count,
+                    c"Q@:@"
+                );
+                add_imp!(
+                    b,
+                    sel!(accessibilityArrayAttributeValues:index:maxCount:),
+                    unsafe extern "C-unwind" fn(
+                        *mut AnyObject,
+                        Sel,
+                        *const AnyObject,
+                        NSUInteger,
+                        NSUInteger,
+                    ) -> *mut AnyObject,
+                    imp_array_attribute_values,
+                    c"@@:@QQ"
+                );
+                add_imp!(
+                    b,
+                    sel!(accessibilityIndexOfChild:),
+                    unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *const AnyObject) -> NSUInteger,
+                    imp_index_of_child,
+                    c"Q@:@"
+                );
                 add_bool_ret!(b, sel!(accessibilityPerformPick), pick);
                 add_opt_retained!(b, sel!(accessibilityLinkedUIElements), linked_ui_elements);
                 add_opt_retained!(b, sel!(accessibilityTabs), tabs);

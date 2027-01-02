@@ -2,7 +2,7 @@
 
 #![allow(unsafe_code)]
 
-use rune_objc::AnyObject;
+use rune_objc::{AnyObject, NSInteger};
 use rune_objc::app_kit::*;
 
 use super::ns_string;
@@ -362,10 +362,58 @@ pub(crate) fn shortcut_attr(node: &NodeRef<'_>) -> Option<ShortcutAttr> {
     crate::shortcut::normalize_mac_key_shortcuts(raw).map(ShortcutAttr::KeyShortcuts)
 }
 
+pub(crate) const AX_ARIA_POS_IN_SET: &str = "AXARIAPosInSet";
+pub(crate) const AX_ARIA_SET_SIZE: &str = "AXARIASetSize";
+
+/// 1-based `AXARIAPosInSet` when explicitly present on `node`.
+pub(crate) fn aria_pos_in_set(node: &NodeRef<'_>) -> Option<NSInteger> {
+    node.position_in_set()
+        .and_then(|p| p.checked_add(1))
+        .and_then(|p| NSInteger::try_from(p).ok())
+}
+
+fn is_set_container_role(role: Role) -> bool {
+    matches!(
+        role,
+        Role::List
+            | Role::ListBox
+            | Role::DescriptionList
+            | Role::Feed
+            | Role::Tree
+            | Role::Table
+            | Role::Grid
+            | Role::TreeGrid
+            | Role::TabList
+            | Role::RadioGroup
+            | Role::Menu
+            | Role::MenuBar
+    )
+}
+
+/// `AXARIASetSize` for item-like nodes (item-first, falling back to the enclosing container,
+/// matching Linux and Windows) and ordered-set containers carrying their own `size_of_set`.
+pub(crate) fn aria_set_size(node: &NodeRef<'_>) -> Option<NSInteger> {
+    let size = if node.is_item_like() || node.role() == Role::Row {
+        node.size_of_set()
+            .or_else(|| node.size_of_set_from_container(&filter))
+    } else if is_set_container_role(node.role()) {
+        node.size_of_set()
+    } else {
+        None
+    };
+    size.and_then(|s| NSInteger::try_from(s).ok())
+}
+
 pub(crate) fn custom_attribute_names(node: &NodeRef<'_>) -> Vec<*const AnyObject> {
     let mut names = Vec::new();
     if aria_current_str(node).is_some() {
         names.push(ns_string!("AXARIACurrent"));
+    }
+    if aria_pos_in_set(node).is_some() {
+        names.push(ns_string!(AX_ARIA_POS_IN_SET));
+    }
+    if aria_set_size(node).is_some() {
+        names.push(ns_string!(AX_ARIA_SET_SIZE));
     }
     if node.language().is_some() {
         names.push(ns_string!("AXLanguage"));

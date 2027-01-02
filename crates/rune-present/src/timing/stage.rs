@@ -19,10 +19,11 @@ use crate::timing::encoded::{CompletedPresentTime, FrameEncoded, FramePacingCode
 use crate::timing::fast_paths::FrameFastPaths;
 use crate::timing::gpu::{CompletedGpuTime, GpuMeta};
 use crate::timing::touch::{TouchEncodedTiming, TouchPresentTiming};
+use rune_core::PointerButton;
 use rune_core::time::Instant;
 
 pub use super::scope::{
-    FrameStageScope, HostObservability, ObservationSlot, StageGuard, StageScopeGuard, active,
+    FrameStageScope, HostObservability, ObservationSlot, StageGuard, StageScopeGuard, StageTapGuard, active, enter_stage_tap,
     current_observer_id, current_observer_session, current_stage_breadcrumb, emit,
     emit_layer_target_allocated, emit_pipeline_built, enable_stage_breadcrumb, mask_outer_scope,
     obs_active,
@@ -525,7 +526,7 @@ impl WindowFocusEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum WindowPointerKind {
-    /// Primary or secondary pointer press began (including touch contact start).
+    /// Pointer press began for any mouse button (including touch contact start).
     Down,
     /// Pointer press released (including touch contact end or cancellation).
     Up,
@@ -572,6 +573,7 @@ pub struct WindowPointerEvent {
     input_time: Option<Instant>,
     window: Option<Rc<str>>,
     kind: WindowPointerKind,
+    button: Option<PointerButton>,
     pos: [f32; 2],
     node_id: Option<u64>,
     role: &'static str,
@@ -589,6 +591,7 @@ impl WindowPointerEvent {
         input_time: Option<Instant>,
         window: Option<Rc<str>>,
         kind: WindowPointerKind,
+        button: Option<PointerButton>,
         pos: [f32; 2],
         node_id: Option<u64>,
         role: &'static str,
@@ -601,6 +604,7 @@ impl WindowPointerEvent {
             input_time,
             window,
             kind,
+            button,
             pos,
             node_id,
             role,
@@ -634,6 +638,13 @@ impl WindowPointerEvent {
     #[inline]
     pub fn kind(&self) -> WindowPointerKind {
         self.kind
+    }
+
+    /// Mouse button associated with a [`WindowPointerKind::Down`], [`WindowPointerKind::Up`], or
+    /// [`WindowPointerKind::Click`] event, or `None` for touch, move, and scroll events.
+    #[inline]
+    pub fn button(&self) -> Option<PointerButton> {
+        self.button
     }
 
     /// Pointer coordinates `[x, y]` in logical window points.

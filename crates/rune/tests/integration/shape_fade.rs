@@ -386,3 +386,255 @@ fn lottie_curved_round_stroke_expands_while_plain_shape_keeps_segments() {
     );
     assert!(!rt_lottie.instances.is_empty());
 }
+
+#[test]
+fn lottie_13897_turned_images_small_dot_mask_reuse_and_scissor_precomp() {
+    let (w, h) = (100u32, 100u32);
+    let gpu = Gpu::test_headless();
+    let rgba = |tag: &str, buf: &[u8], x: u32, y: u32| -> [u8; 4] {
+        let i = ((y * w + x) * 4) as usize;
+        if tag == "cpu" { [buf[i + 2], buf[i + 1], buf[i], buf[i + 3]] } else { [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]] }
+    };
+    let make_rt = |shape: Shape| {
+        let mut rt = Runtime::new(
+            shape,
+            |s: &Shape, _: &mut Cx<Shape>| el().size(100.0, 100.0).child(canvas(s.clone()).size(100.0, 100.0)),
+            (100.0, 100.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt
+    };
+
+    // 45: Rotated (45 deg) and mirrored (sx = -100%) embedded PNG image layers draw and latch layer effects.
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    for (label, ks) in [
+        ("rotated", r#"{"a":{"a":0,"k":[20,20]},"p":{"a":0,"k":[50,50]},"r":{"a":0,"k":45}}"#),
+        ("mirrored", r#"{"a":{"a":0,"k":[20,20]},"p":{"a":0,"k":[50,50]},"s":{"a":0,"k":[-100,100]}}"#),
+    ] {
+        let json = format!(
+            r##"{{"w":100,"h":100,"fr":30,"ip":0,"op":30,
+              "assets":[{{"id":"i0","w":40,"h":40,"u":"","e":1,"p":"data:image/png;base64,{png_b64}"}}],
+              "layers":[{{"ind":1,"ty":2,"refId":"i0","ip":0,"op":30,"ks":{ks}}}]
+            }}"##
+        );
+        let shape = rune::LottieAnimation::from_json_str(&json).unwrap().sample_shape(0.0);
+        let mut rt = make_rt(shape);
+        assert!(rune_core::render_used::layer_effects_used(), "{label}: affine image must latch layer_effects");
+        assert!(rune_core::render_used::image_upload_used(), "{label}: image must latch image_upload");
+        let scene = rune::render::cpu_boot::Scene::new(&rt.instances, &rt.text.atlas, &rt.images, (w, h), [0.0; 4]);
+        assert_eq!(scene.needs_gpu(), Some(rune::render::cpu_boot::NeedsGpu::TurnedLayer), "{label}: affine image requests GPU");
+        if let Some(ref g) = gpu {
+            let buf = render_gpu_buf(g, &mut rt, w, h);
+            let p = rgba("gpu", &buf, 50, 50);
+            assert!((110..=140).contains(&p[0]) && p[1] < 5 && p[2] < 5 && (110..=140).contains(&p[3]), "{label}/gpu: got {p:?}");
+            assert_eq!(rgba("gpu", &buf, 5, 5)[3], 0, "{label}/gpu: outside image");
+        }
+    }
+
+    // 50 + 51: Small 8 px circle fill routes through AAA mask AND reuses the exact same atlas slot
+    // across sub-pixel translation (0.0 -> +0.35 px).
+    let dot_at = |cx: f32, cy: f32| {
+        let pts: Vec<[f32; 2]> = (0..24)
+            .map(|i| {
+                let a = std::f32::consts::TAU * (i as f32 / 24.0);
+                [cx + 4.0 * a.cos(), cy + 4.0 * a.sin()]
+            })
+            .collect();
+        Shape::new().fill(pts, Color::WHITE)
+    };
+    let mut rt_dot = make_rt(dot_at(30.0, 30.0));
+    let img0 = *rt_dot.instances.iter().find(|i| i.params[1] == rune::render::KIND_IMAGE).expect("small 8px dot uses AAA mask");
+    rt_dot.update(|s, _| *s = dot_at(30.35, 30.25));
+    rt_dot.frame(0.0);
+    let img1 = *rt_dot.instances.iter().find(|i| i.params[1] == rune::render::KIND_IMAGE).expect("shifted 8px dot uses AAA mask");
+    assert_eq!((img0.params[0], img0.uv), (img1.params[0], img1.uv), "sub-pixel shift must reuse cached mask atlas slot");
+    let cpu = render_cpu_buf(&rt_dot, w, h);
+    let g = gpu.as_ref().map(|g| render_gpu_buf(g, &mut rt_dot, w, h));
+    for (tag, buf) in std::iter::once(("cpu", cpu.as_slice())).chain(g.as_deref().map(|b| ("gpu", b))) {
+        assert_eq!(rgba(tag, buf, 30, 30)[3], 255, "{tag}: dot center solid");
+        let mut partial = 0usize;
+        for y in 24..37u32 {
+            for x in 24..37u32 {
+                let a = rgba(tag, buf, x, y)[3];
+                if (16..=239).contains(&a) { partial += 1; }
+            }
+        }
+        assert!(partial >= 12, "{tag}: expected smooth AA ring on 8px dot, got {partial}");
+    }
+
+    // 52: Axis-aligned precomp clips on CPU + GPU with ZERO KIND_LAYER instances.
+    let precomp = r##"{
+      "w":100,"h":100,"fr":30,"ip":0,"op":30,
+      "assets":[{"id":"p","layers":[{"ind":1,"ty":1,"sw":100,"sh":100,"sc":"#ffffff","ip":0,"op":30}]}],
+      "layers":[{"ind":1,"ty":0,"refId":"p","w":50,"h":40,"ip":0,"op":30,"ks":{"p":{"a":0,"k":[10,20]}}}]
+    }"##;
+    let mut rt_pc = make_rt(rune::LottieAnimation::from_json_str(precomp).unwrap().sample_shape(0.0));
+    assert!(!layered(&rt_pc.instances), "axis-aligned precomp must not open KIND_LAYER");
+    let cpu = render_cpu_buf(&rt_pc, w, h);
+    let g = gpu.as_ref().map(|g| render_gpu_buf(g, &mut rt_pc, w, h));
+    for (tag, buf) in std::iter::once(("cpu", cpu.as_slice())).chain(g.as_deref().map(|b| ("gpu", b))) {
+        assert_eq!(rgba(tag, buf, 30, 40)[3], 255, "{tag}: inside precomp");
+        assert_eq!(rgba(tag, buf, 70, 40)[3], 0, "{tag}: clipped right of precomp");
+        assert_eq!(rgba(tag, buf, 30, 70)[3], 0, "{tag}: clipped below precomp");
+    }
+}
+
+#[test]
+fn lottie_13901_stroke_mask_reuse_at_027px_large_mask_cache_and_12pt_dot() {
+    // 51 (cont.) + 56: A curved wavy stroke that uses the AAA mask must reuse the exact same
+    // atlas (page, uv) slot across arbitrary non-1/64-px steps (0.27 px/frame).
+    let wavy_at = |dx: f32| {
+        let pts: Vec<[f32; 2]> = (0..=256)
+            .map(|i| {
+                let t = i as f32;
+                [10.0 + dx + t * 0.5, 40.0 + (t * 0.12).sin() * 14.0]
+            })
+            .collect();
+        Shape::new().stroke(pts, 10.0, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.5 })
+    };
+    let mut rt = Runtime::new(
+        wavy_at(0.0),
+        |s: &Shape, _: &mut Cx<Shape>| el().size(200.0, 80.0).child(canvas(s.clone()).size(200.0, 80.0)),
+        (200.0, 80.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    let first = *rt.instances.iter().find(|i| i.params[1] == rune::render::KIND_IMAGE).expect("wavy stroke uses AAA mask");
+    for step in 1..=10 {
+        rt.update(|s, _| *s = wavy_at(step as f32 * 0.27));
+        rt.frame(0.0);
+        let cur = *rt.instances.iter().find(|i| i.params[1] == rune::render::KIND_IMAGE).expect("shifted wavy stroke uses AAA mask");
+        assert_eq!(
+            (first.params[0], first.uv),
+            (cur.params[0], cur.uv),
+            "step {step} (+{:.2} px) must reuse cached stroke mask atlas slot",
+            step as f32 * 0.27
+        );
+    }
+
+    // 55: A still mask just over 8 MiB (1500x1500 = 2.25M px = 9 MiB RGBA, <= 16 MiB cap) stays
+    // cached across frames instead of allocating a new atlas slot on every frame.
+    let big_pts = [[750.0, 1500.01], [0.0, 1500.0], [0.0, 0.0], [1500.0, 0.0], [1500.0, 1500.0]];
+    let big = Shape::new().fill(big_pts, Color::WHITE);
+    let mut rt_big = Runtime::new(
+        (big, 0.0f32),
+        |s: &(Shape, f32), _: &mut Cx<(Shape, f32)>| {
+            el().size(1600.0, 1600.0)
+                .child(canvas(s.0.clone()).size(1600.0, 1600.0))
+                .child(el().absolute(s.1, 0.0).size(2.0, 2.0).fill(Color::WHITE))
+        },
+        (1600.0, 1600.0),
+        Env::new(true, 1.0),
+    );
+    rt_big.frame(0.0);
+    let b0 = *rt_big.instances.iter().find(|i| i.params[1] == rune::render::KIND_IMAGE).expect("9 MiB sliver fill uses AAA mask");
+    rt_big.update(|s, _| s.1 = 5.0);
+    rt_big.frame(0.0);
+    let b1 = *rt_big.instances.iter().find(|i| i.params[1] == rune::render::KIND_IMAGE).expect("9 MiB sliver fill uses AAA mask");
+    assert_eq!((b0.params[0], b0.uv), (b1.params[0], b1.uv), "still >8 MiB mask must stay cached across frames");
+
+    // 50: 12 pt dot at 2x (24 device px) routes through the AAA mask.
+    let dot12: Vec<[f32; 2]> = (0..24)
+        .map(|i| {
+            let a = std::f32::consts::TAU * (i as f32 / 24.0);
+            [20.0 + 6.0 * a.cos(), 20.0 + 6.0 * a.sin()]
+        })
+        .collect();
+    let mut rt_d12 = Runtime::new(
+        Shape::new().fill(dot12, Color::WHITE),
+        |s: &Shape, _: &mut Cx<Shape>| el().size(40.0, 40.0).child(canvas(s.clone()).size(40.0, 40.0)),
+        (40.0, 40.0),
+        Env::new(true, 2.0),
+    );
+    rt_d12.frame(0.0);
+    assert!(rt_d12.instances.iter().any(|i| i.params[1] == rune::render::KIND_IMAGE), "12 pt dot at 2x (24 px) must use AAA mask");
+}
+
+#[test]
+fn changing_sliver_fill_skips_mask_until_outline_settles() {
+    // A fill with a sub-pixel boundary sliver whose outline shifts every frame must not
+    // re-rasterize and re-upload a CPU AAA mask on every frame, while still shapes (first paint,
+    // independent siblings, separate runtimes, and settled outlines) keep the cached AAA mask.
+    fn wave(phase: f32) -> Shape {
+        let y = 33.01 + phase;
+        let pts = [[30.0, y], [4.0, 30.0 + phase], [4.0, 8.0], [56.0, 8.0], [56.0, 36.0 + phase]];
+        Shape::new().fill(pts, Color::WHITE)
+    }
+    let still_badge = {
+        let pts = [[30.0, 25.01], [4.0, 22.0], [4.0, 4.0], [56.0, 4.0], [56.0, 28.0]];
+        Shape::new().fill(pts, Color::WHITE)
+    };
+    let (w, h) = (80u32, 80u32);
+    let mut rt = Runtime::new(
+        (0.0f32, 0.0f32, still_badge),
+        |s: &(f32, f32, Shape), _: &mut Cx<(f32, f32, Shape)>| {
+            el().size(80.0, 80.0)
+                .child(canvas(wave(s.0)).size(80.0, 80.0))
+                .child(canvas(s.2.clone()).size(80.0, 80.0).absolute(0.0, 45.0))
+                .child(el().absolute(s.1, 0.0).size(2.0, 2.0).fill(Color::WHITE))
+        },
+        (80.0, 80.0),
+        Env::new(true, 1.0),
+    );
+    let imgs = |rt: &Runtime<(f32, f32, Shape)>| -> Vec<rune::render::Instance> {
+        rt.instances.iter().copied().filter(|i| i.params[1] == rune::render::KIND_IMAGE).collect()
+    };
+
+    // Frame 1: both the initial fill and the static sibling badge use AAA masks.
+    rt.frame(0.0);
+    let f1 = imgs(&rt);
+    assert_eq!(f1.len(), 2, "first paint should mask both sliver fills");
+    let badge_slot = (f1[1].params[0], f1[1].uv);
+
+    // Frames 2..=6: outline changes every frame -> waving fill draws as triangles (no new mask),
+    // while the static sibling keeps reusing its exact cached atlas slot.
+    let gpu = Gpu::test_headless();
+    for step in 1..=5 {
+        rt.update(|s, _| s.0 = step as f32 * 0.7);
+        rt.frame(1.0 / 60.0);
+        let cur = imgs(&rt);
+        assert_eq!(cur.len(), 1, "step {step}: changing sliver fill must stay on triangles");
+        assert_eq!((cur[0].params[0], cur[0].uv), badge_slot, "step {step}: static sibling reuses mask");
+        assert!(
+            rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_TRIANGLE),
+            "step {step}: changing sliver fill must emit triangles"
+        );
+        if step == 3 {
+            let cpu = render_cpu_buf(&rt, w, h);
+            assert_eq!(cpu[((20 * w + 30) * 4 + 3) as usize], 255, "cpu: waving fill interior rendered");
+            if let Some(ref g) = gpu {
+                let gbuf = render_gpu_buf(g, &mut rt, w, h);
+                assert_eq!(gbuf[((20 * w + 30) * 4 + 3) as usize], 255, "gpu: waving fill interior rendered");
+            }
+        }
+    }
+
+    // Frame 7: outline stops changing (only unrelated sibling moves) -> promotes back to AAA mask
+    // without tripping PaintKeep's debug consistency check.
+    rt.update(|s, _| s.1 = 4.0);
+    rt.frame(1.0 / 60.0);
+    let f7 = imgs(&rt);
+    assert_eq!(f7.len(), 2, "settled sliver fill must promote back to AAA mask");
+    let settled_slot = (f7[0].params[0], f7[0].uv);
+
+    // Frame 8: stays still -> reuses the same cached atlas slot.
+    rt.update(|s, _| s.1 = 8.0);
+    rt.frame(1.0 / 60.0);
+    let f8 = imgs(&rt);
+    assert_eq!(f8.len(), 2);
+    assert_eq!((f8[0].params[0], f8[0].uv), settled_slot, "settled sliver fill must reuse cached mask");
+
+    // A separate Runtime on the same thread is isolated and still masks on its first frame.
+    let mut rt_other = Runtime::new(
+        wave(9.3),
+        |s: &Shape, _: &mut Cx<Shape>| el().size(80.0, 80.0).child(canvas(s.clone()).size(80.0, 80.0)),
+        (80.0, 80.0),
+        Env::new(true, 1.0),
+    );
+    rt_other.frame(0.0);
+    assert!(
+        rt_other.instances.iter().any(|i| i.params[1] == rune::render::KIND_IMAGE),
+        "independent Runtime must still mask a sliver fill on its first frame"
+    );
+}

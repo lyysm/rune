@@ -302,8 +302,6 @@ tx_cold_fields! {
             release_damage_copy: bool,
             /// `Tx::request_cold_trim`: runs one post-frame cold-cache trim after closing a heavy view.
             cold_trim: bool,
-            /// `Tx::register_remote_notifications`: calls `UIApplication` / `NSApplication` `registerForRemoteNotifications` on iOS and macOS.
-            register_remote_notifications: bool,
         }
 
         later {
@@ -323,6 +321,8 @@ tx_cold_fields! {
             wheel_curve: Option<crate::WheelCurve>,
             /// `Tx::set_trackpad_momentum`.
             trackpad_momentum: Option<bool>,
+            /// `Tx::set_trackpad_scroll_multiplier`.
+            trackpad_scroll_multiplier: Option<f32>,
             /// `Tx::set_key_scroll`.
             key_scroll: Option<crate::KeyScroll>,
             /// `Tx::set_focus_reveal`.
@@ -349,6 +349,8 @@ tx_cold_fields! {
             window_aspect_ratio: Option<Option<(f32, f32)>>,
             /// `Tx::set_keep_awake`: requests keeping the display awake while this window is shown.
             keep_awake: Option<bool>,
+            /// `Tx::set_draw_while_covered`: requests keeping this window drawing while covered.
+            draw_while_covered: Option<bool>,
             /// `Tx::set_inhibit_shortcuts`: requests routing system shortcuts to this focused window.
             inhibit_shortcuts: Option<bool>,
             /// `Tx::set_system_chrome`: updates mobile system chrome (orientations, status bar, home indicator).
@@ -386,6 +388,10 @@ tx_cold_fields! {
             handoff_drag_out: Option<crate::DragItem>,
             /// `Tx::start_drag_out`: promote a held primary `on_drag` press to an OS `drag_out` session.
             start_drag_out: Option<crate::DragItem>,
+            /// `Tx::set_drag_image`: replace the picture of the active OS `drag_out` session.
+            set_drag_image: Option<crate::DragImage>,
+            /// `Tx::register_remote_notifications` / `Tx::unregister_remote_notifications`; last call wins.
+            remote_notifications: Option<super::RemoteNotificationRequest>,
         }
 
         custom {
@@ -470,6 +476,8 @@ tx_cold_fields! {
             virtual_selection: Option<Rc<crate::runtime::selectable::LazyVirtualSelection>>,
             /// Active focus chain's keymap snapshot during handler execution.
             keymap_snapshot: Option<Rc<super::KeymapSnapshot>>,
+            /// App-scoped typed resources shared from the owning runtime (`Tx::resource`).
+            resources: crate::runtime::cx::resources::Resources,
             /// `Tx::retained_only`: this handler only mutated state read by queued retained regions.
             retained_only: bool,
             /// `Tx::defer_to_menu`: release an unclaimed key straight to the menu bar, skipping
@@ -482,6 +490,8 @@ tx_cold_fields! {
             /// Tag attached to subsequent `Tx::point_in`, `Tx::press_in`, and `Tx::drag_in`
             /// calls on this `Tx` (`Tx::set_input_tag`).
             outgoing_input_tag: Option<Rc<str>>,
+            /// Whether this handler is running for replayed static first-frame input (`Tx::from_static_replay`).
+            static_replay: bool,
         }
     }
 

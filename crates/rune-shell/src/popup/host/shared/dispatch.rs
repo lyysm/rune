@@ -41,7 +41,7 @@ fn dismiss_outside_click_descendants(host: &mut PopupHost, ancestor: PopupId) {
 
 pub(super) fn finish_shared_input<S: 'static>(
     state: &mut S,
-    get_host: fn(&mut S) -> &mut PopupHost,
+    get_host: &dyn Fn(&mut S) -> &mut PopupHost,
     id: PopupId,
     rect: PopupAnchorRect,
     scale: f32,
@@ -95,7 +95,7 @@ pub(super) fn finish_shared_input<S: 'static>(
 
 fn apply_shared_pointer_effects<S: 'static>(
     state: &mut S,
-    get_host: fn(&mut S) -> &mut PopupHost,
+    get_host: &dyn Fn(&mut S) -> &mut PopupHost,
     effects: crate::machine::Effects<HostPointerEffect>,
     now: Instant,
 ) -> bool {
@@ -170,7 +170,7 @@ fn apply_shared_pointer_effects<S: 'static>(
 
 pub(super) fn prepare_and_present_shared<S: 'static>(
     state: &mut S,
-    get_host: fn(&mut S) -> &mut PopupHost,
+    get_host: &dyn Fn(&mut S) -> &mut PopupHost,
     id: PopupId,
     serial: Option<u32>,
     rect: PopupAnchorRect,
@@ -231,7 +231,7 @@ pub(super) fn prepare_and_present_shared<S: 'static>(
 
 pub(super) fn dispatch_shared_event<S: 'static>(
     state: &mut S,
-    get_host: fn(&mut S) -> &mut PopupHost,
+    get_host: &dyn Fn(&mut S) -> &mut PopupHost,
     ev: BackendEvent,
     deferred: &mut Vec<PopupId>,
     now: Instant,
@@ -408,7 +408,6 @@ pub(super) fn dispatch_shared_event<S: 'static>(
             };
             let res = with_taken_content(state, get_host, id, |s, content| {
                 let m1 = content.ensure_laid_out_shared(s, rect, scale, dark, srgb, now);
-                content.sync_idle_clock(now);
                 let (delivered, m2) = content.pointer_wheel_shared(s, x, y, wheel);
                 (delivered, m1 || m2)
             });
@@ -445,7 +444,6 @@ pub(super) fn dispatch_shared_event<S: 'static>(
             };
             let res = with_taken_content(state, get_host, id, |s, content| {
                 let m1 = content.ensure_laid_out_shared(s, rect, scale, dark, srgb, now);
-                content.sync_idle_clock(now);
                 let (delivered, m2) = content.touch_shared(s, touch_id, phase, x, y);
                 (delivered, m1 || m2)
             });
@@ -466,6 +464,7 @@ pub(super) fn dispatch_shared_event<S: 'static>(
                 mapped_surface_geom(h, id)
             };
             let m = with_taken_content(state, get_host, id, |s, content| {
+                content.sync_idle_clock(now);
                 content.window_focus_shared(s, focused)
             })
             .unwrap_or(false);
@@ -482,6 +481,16 @@ pub(super) fn dispatch_shared_event<S: 'static>(
         } => {
             let (mapped, dark, srgb) = {
                 let h = get_host(state);
+                #[cfg(not(target_arch = "wasm32"))]
+                if h.entries.get(&id).is_some_and(|e| e.state.is_open())
+                    && let Some(shared) = h.shared.as_deref_mut()
+                    && shared.focus.mods_to_parent.last() != Some(&(mods, modifier_state))
+                {
+                    if shared.focus.mods_to_parent.len() >= 16 {
+                        shared.focus.mods_to_parent.pop();
+                    }
+                    shared.focus.mods_to_parent.push((mods, modifier_state));
+                }
                 (mapped_surface_geom(h, id), h.system_dark, h.srgb_blend)
             };
             let Some((rect, scale)) = mapped else {
@@ -578,8 +587,33 @@ pub(super) fn dispatch_shared_event<S: 'static>(
                 return false;
             };
             let unhandled = (is_plain_escape && dismiss_on_escape).then_some(Unhandled::Close);
+            #[cfg(not(target_arch = "wasm32"))]
+            let mut candidate_key = if pressed && !(is_plain_escape && dismiss_on_escape) {
+                logical
+                    .as_ref()
+                    .filter(|ev| !matches!(ev.key, Key::Modifier { .. }))
+                    .map(|ev| crate::runtime::api::shared_popup::ForwardedKeymapKey {
+                        ev: ev.clone(),
+                        physical_key: physical,
+                        key_base: None,
+                        modifier_state,
+                        repeat,
+                        editable: false,
+                    })
+            } else {
+                None
+            };
             let res = with_taken_content(state, get_host, id, |s, content| {
                 let m1 = content.ensure_laid_out_shared(s, rect, scale, dark, srgb, now);
+                #[cfg(not(target_arch = "wasm32"))]
+                let editable = if candidate_key.is_some() {
+                    content.core_mut().begin_shared_popup_key();
+                    content.core().text_focused()
+                } else {
+                    false
+                };
+                #[cfg(target_arch = "wasm32")]
+                let editable = false;
                 let (queued, m2) = content.keyboard_key_shared(
                     s,
                     PopupKeyDispatch {
@@ -595,11 +629,27 @@ pub(super) fn dispatch_shared_event<S: 'static>(
                         unhandled,
                     },
                 );
-                (queued, m1 || m2)
+                (queued, m1 || m2, editable)
             });
             match res {
-                Some((true, m)) => finish_shared_input(state, get_host, id, rect, scale, now, m),
-                Some((false, m)) => {
+                Some((true, m, editable)) => {
+                    let m = finish_shared_input(state, get_host, id, rect, scale, now, m);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        if let Some(key) = candidate_key.as_mut() {
+                            key.editable = editable;
+                        }
+                        super::focus::maybe_forward_unhandled_keymap_key(
+                            get_host(state),
+                            id,
+                            candidate_key,
+                        );
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    let _ = editable;
+                    m
+                }
+                Some((false, m, _)) => {
                     if is_plain_escape && dismiss_on_escape {
                         get_host(state).dismiss(id, PopupDismissReason::Escape);
                     }

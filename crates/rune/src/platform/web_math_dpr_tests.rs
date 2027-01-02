@@ -795,3 +795,72 @@ fn dpr_change_recomputes_physical_size_without_stale_pre_dpr_inner_size() {
         assert_eq!((g.physical, g.viewport, g.scale), ((800, 600), (800.0, 600.0), 1.0));
     }
 }
+
+#[test]
+fn canvas_layout_css_size_ignores_ancestor_css_transforms() {
+    use super::draw_mode::WebDrawMode;
+    use super::viewport_keyboard::{
+        normalize_reported_physical_for_dpr, resolve_canvas_layout_css_size,
+        resolve_web_surface_geometry_for_mode,
+    };
+
+    let resolve = |reported: (u32, u32), client: (i32, i32), bounding: (f64, f64), dpr: f32| {
+        let css = resolve_canvas_layout_css_size(client, bounding);
+        resolve_web_surface_geometry_for_mode(
+            reported,
+            Some(css),
+            dpr,
+            1.0,
+            false,
+            8192,
+            WebDrawMode::Gpu,
+        )
+    };
+
+    // FLIP shrink 1000x700 -> 500x700 at 2x DPR while an ancestor runs `transform: scale(2, 1)`:
+    // ResizeObserver reports untransformed 1000x1400, while getBoundingClientRect() is 1000x700.
+    let during_flip = resolve((1000, 1400), (500, 700), (1000.0, 700.0), 2.0).unwrap();
+    assert_eq!((during_flip.physical, during_flip.viewport), ((1000, 1400), (500.0, 700.0)));
+    // Removing the transform produces the exact same geometry without needing another resize.
+    let after_flip = resolve((1000, 1400), (500, 700), (500.0, 700.0), 2.0).unwrap();
+    assert_eq!(after_flip, during_flip);
+
+    // Fractional down-scale, anisotropic up/down-scale, rotation, and borders all fall back to
+    // the untransformed client box instead of locking the backing store to the bounding rect.
+    for bounding in [(250.0, 525.0), (625.0, 560.0), (848.5, 848.5), (504.0, 704.0)] {
+        let g = resolve((1000, 1400), (500, 700), bounding, 2.0).unwrap();
+        assert_eq!((g.physical, g.viewport), ((1000, 1400), (500.0, 700.0)));
+    }
+
+    // Fractional layout size (500.4x700.6 at 2x -> 1001x1401) under `scale(1.5)` keeps
+    // ResizeObserver's exact device-pixel-content-box rounding.
+    let frac_scaled = resolve((1001, 1401), (500, 701), (750.6, 1050.9), 2.0).unwrap();
+    assert_eq!(frac_scaled.physical, (1001, 1401));
+
+    // `transform: scale(0)` keeps the live layout box (no suspend) and still rescales on DPR change.
+    let zero_css = resolve_canvas_layout_css_size((500, 700), (0.0, 0.0));
+    assert_eq!(zero_css, (500.0, 700.0));
+    let zero_scaled = resolve((1000, 1400), (500, 700), (0.0, 0.0), 2.0).unwrap();
+    assert_eq!((zero_scaled.physical, zero_scaled.viewport), ((1000, 1400), (500.0, 700.0)));
+    let zero_dpr = normalize_reported_physical_for_dpr((500, 700), Some(zero_css), (500, 700), 1.0, 2.0);
+    assert_eq!(zero_dpr, (1000, 1400));
+
+    // Chromium emulated DPR (reports CSS px 390x844 at DPR 3) under `scale(2, 1)` still expands
+    // from the untransformed layout box, not the scaled bounding rect.
+    let emulated = resolve((390, 844), (390, 844), (780.0, 844.0), 3.0).unwrap();
+    assert_eq!((emulated.physical, emulated.viewport), ((1170, 2532), (390.0, 844.0)));
+
+    // Untransformed fractional and sub-pixel (< 0.5 CSS px) boxes keep bounding-rect precision.
+    assert_eq!(resolve_canvas_layout_css_size((500, 701), (500.4, 700.6)), (500.4, 700.6));
+    assert_eq!(resolve_canvas_layout_css_size((501, 700), (500.5, 700.0)), (500.5, 700.0));
+    assert_eq!(resolve_canvas_layout_css_size((0, 200), (0.4, 200.0)), (0.4, 200.0));
+    // A sub-pixel box scaled up past 0.5 CSS px falls back to 0.0 so `reported` is not inflated.
+    let sub_scaled = resolve((1, 600), (0, 200), (40.0, 200.0), 3.0).unwrap();
+    assert_eq!(sub_scaled.physical, (1, 600));
+
+    // Collapsed, border-only, negative, and non-finite inputs stay safe and suspend at 0x0.
+    assert_eq!(resolve((0, 0), (0, 0), (0.0, 0.0), 2.0), None);
+    assert_eq!(resolve((0, 0), (0, 0), (4.0, 4.0), 2.0), None);
+    assert_eq!(resolve_canvas_layout_css_size((-5, 100), (f64::NAN, f64::INFINITY)), (0.0, 100.0));
+    assert_eq!(resolve_canvas_layout_css_size((0, 100), (-0.2, -10.0)), (0.0, 100.0));
+}

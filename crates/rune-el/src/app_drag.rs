@@ -119,6 +119,53 @@ impl AppDragId {
 /// preview (when neither [`El::drag_preview`] nor [`El::drag_preview_label`] is set).
 pub const DEFAULT_DRAG_PREVIEW_OPACITY: f32 = 0.85;
 
+/// Default opacity for the built-in `El::drag_preview_label` pill when no explicit
+/// `El::drag_preview_opacity` override is configured.
+#[doc(hidden)]
+pub const DEFAULT_LABEL_PREVIEW_OPACITY: f32 = 0.95;
+
+/// Computes the drag preview's top-left corner offset relative to the pointer in logical points.
+///
+/// Shared by the in-window preview painter and the Wayland compositor drag-icon surface so the
+/// preview stays anchored at the same distance from the pointer when crossing a window edge.
+#[inline]
+#[doc(hidden)]
+pub fn preview_origin_offset(
+    grab_offset: [f32; 2],
+    preview_size: [f32; 2],
+    ghost_offset: [f32; 2],
+    use_grab_offset: bool,
+) -> [f32; 2] {
+    let [gx, gy] = ghost_offset;
+    if use_grab_offset {
+        let max_x = if preview_size[0].is_finite() { preview_size[0].max(0.0) } else { 0.0 };
+        let max_y = if preview_size[1].is_finite() { preview_size[1].max(0.0) } else { 0.0 };
+        [-grab_offset[0].clamp(0.0, max_x) + gx, -grab_offset[1].clamp(0.0, max_y) + gy]
+    } else {
+        [gx, gy]
+    }
+}
+
+/// Builds the compact system-styled pill [`El`] used by `El::drag_preview_label`.
+#[doc(hidden)]
+pub fn build_label_drag_preview_el(label: &str, dark: bool) -> El {
+    let look = crate::runtime::help_look::HelpLook::system(dark);
+    let border_color = look.ring.map_or(crate::Color::TRANSPARENT, |(_, c)| c);
+    let shadow_alpha = if dark { 0.36 } else { 0.16 };
+    crate::el::el()
+        .fill(look.fill)
+        .radius(6.0)
+        .border(1.0, border_color)
+        .shadow(4.0, 12.0, crate::Color::BLACK.alpha(shadow_alpha))
+        .px(10.0)
+        .py(5.0)
+        .child(
+            crate::el::text(label)
+                .color(look.ink)
+                .font(crate::TextStyle::new(13.0, 500.0).lh(18.0)),
+        )
+}
+
 /// Optional preview configuration attached to an in-app drag source ([`El::drag_preview`],
 /// [`El::drag_preview_label`], [`El::drag_preview_opacity`], [`El::drag_ghost_offset`]).
 #[derive(Clone, Debug, Default, PartialEq)]

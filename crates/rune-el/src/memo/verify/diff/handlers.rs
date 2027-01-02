@@ -362,6 +362,7 @@ fn diff_handlers_rare(
         keymap,
         control_click_presses,
         on_drag_start,
+        on_drag_action,
         on_drag_end,
         drop,
         app_drag,
@@ -390,6 +391,7 @@ fn diff_handlers_rare(
         on_scroll_end_tx,
         selection_copy,
         selection_copy_html,
+        selection_drag_image,
         virtual_document_copy,
         on_selection_change,
         local_only,
@@ -614,6 +616,7 @@ fn diff_handlers_rare(
         && a.selection_menu.is_some() == selection_menu.is_some()
         && a.keymap.is_some() == keymap.is_some()
         && a.on_drag_start.is_some() == on_drag_start.is_some()
+        && a.on_drag_action.is_some() == on_drag_action.is_some()
         && a.on_drag_end.is_some() == on_drag_end.is_some()
         && a.drop.is_some() == drop.is_some()
         && a.on_at_bottom.is_some() == on_at_bottom.is_some()
@@ -635,6 +638,7 @@ fn diff_handlers_rare(
         && a.on_scroll_end_tx.is_some() == on_scroll_end_tx.is_some()
         && a.selection_copy.is_some() == selection_copy.is_some()
         && a.selection_copy_html.is_some() == selection_copy_html.is_some()
+        && a.selection_drag_image.is_some() == selection_drag_image.is_some()
         && a.on_selection_change.is_some() == on_selection_change.is_some();
     if !same_presence {
         return Some(diff(path, "handler presence", None));

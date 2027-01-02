@@ -30,6 +30,7 @@ use crate::window::win32::covered_draw::CoveredDrawEvent;
 
 mod appearance;
 #[doc(hidden)] pub mod close;
+pub(crate) mod covered;
 #[doc(hidden)] pub mod drain;
 #[doc(hidden)] pub mod offscreen;
 mod outer_frame;
@@ -456,9 +457,10 @@ impl Host {
         self.apply_tx_resize_anchor();
         self.apply_tx_size_limits();
         self.apply_tx_aspect_ratio();
-        self.apply_tx_keep_awake(); self.apply_tx_inhibit_shortcuts(); self.apply_tx_system_chrome(); self.apply_tx_window_opacity();
+        self.apply_tx_keep_awake(); self.apply_tx_draw_while_covered(); self.apply_tx_inhibit_shortcuts(); self.apply_tx_system_chrome(); self.apply_tx_window_opacity();
         if !self.gpu_loss_failed() {
             self.apply_tx_window_appearance(event_loop);
+            self.apply_pending_drag_image();
             if self.life.shown() && let Some(w) = &mut self.win {
                 let focused = w.window.has_focus();
                 let rt = self.app.rt_mut();
@@ -626,6 +628,7 @@ impl Host {
             }
             #[cfg(target_os = "windows")]
             self.sync_draws_while_covered();
+            #[cfg(target_os = "macos")] self.sync_draw_while_covered();
             return;
         }
         // Its first frame uncovered draws what a covered one owed.
@@ -651,12 +654,12 @@ impl Host {
         let restored = false;
         if was || restored {
             self.app.rt_mut().settle_reveal(); l.request_redraw(); self.reset_frame_hold();
-        } else if self.app.rt().stale() {
+        } else if self.app.rt().stale() || (cfg!(target_os = "macos") && !self.idle && self.draw_while_covered.requested()) {
             l.request_redraw(); self.reset_frame_hold();
         } else {
             self.release_frame_hold(); self.note_edr_screen_change();
         }
-        #[cfg(target_os = "macos")] self.sync_display_frame_latency();
+        #[cfg(target_os = "macos")] { self.sync_display_frame_latency(); self.sync_draw_while_covered(); }
     }
 
     #[doc(hidden)] pub fn rest_step(&mut self, event: RestEvent) {
@@ -724,6 +727,7 @@ impl Host {
         self.revoke_stall_present();
         if let Some(w) = self.win.as_mut() && (all || !crate::window::Presented::is_valid(&w.presented)) {
             w.presented = None;
+            if all { w.damage.reset(); }
         }
         let launcher = self.launcher();
         let (stale, comp_dropped) = if memory_warning {
@@ -772,7 +776,7 @@ impl Host {
         let Some(l) = self.win.as_ref() else { return false };
         if !super::events::window::geometry::should_clear_stale_system_cover(
             self.life,
-            l.natively_occluded(),
+            self.macos_effectively_occluded(l),
             l.is_minimized_native(),
         ) {
             return false;

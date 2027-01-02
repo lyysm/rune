@@ -48,9 +48,13 @@ pub const fn is_nvidia_kepler_device_id(device_id: u32) -> bool {
 /// `NVK` token in `driver_info`. Matching `NVK` as an ASCII word keeps the proprietary NVIDIA
 /// Vulkan driver, non-Vulkan backends, and Maxwell+ `NVK` GPUs unaffected.
 pub fn is_nvidia_kepler_nvk(info: &crate::AdapterInfo) -> bool {
+    is_nvidia_kepler_device_id(info.device) && is_nvidia_nvk(info)
+}
+
+/// Whether `info` describes any NVIDIA GPU running on Mesa's `NVK` Vulkan driver.
+pub(crate) fn is_nvidia_nvk(info: &crate::AdapterInfo) -> bool {
     info.backend == crate::Backend::Vulkan
         && info.vendor == NVIDIA_VENDOR_ID
-        && is_nvidia_kepler_device_id(info.device)
         && (info.driver.eq_ignore_ascii_case("nvk")
             || has_ascii_word_ignore_case(&info.name, "nvk")
             || has_ascii_word_ignore_case(&info.driver_info, "nvk"))

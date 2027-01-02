@@ -59,6 +59,7 @@ use super::*;
     #[doc(hidden)] pub clip_culled: bool,
     /// A solid fill needed `ImageAtlas` for an AA sliver mask while `images` was `None`.
     #[doc(hidden)] pub needs_images: bool,
+    #[doc(hidden)] pub deferred_mask: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -141,7 +142,7 @@ impl ShapeCtx {
     let mut ctx = ShapeCtx { origin, k, k_px, stroke_k_px, rect_snap, direct_turn, turn_sc, quantize, opacity, srgb, clip, cull_clip, fade };
     let fixed = shape.fixed_arity;
     let (mut unquantized, mut needs_images) = (false, false);
-    let mut groups: Vec<group::OpenGroup> = Vec::new();
+    let (mut groups, mut clips): (Vec<group::OpenGroup>, Vec<group::SavedClip>) = (Vec::new(), Vec::new());
     for op in &shape.ops {
         let before = out.len();
         let mut op_unquantized = false;
@@ -189,6 +190,8 @@ impl ShapeCtx {
                 Op::BeginLayer { opacity: g, blend, blur, isolated } => { unshiftable = true; clip_culled = true; group::begin_layer(out, &mut groups, &mut ctx, *g, *blend, *blur, *isolated); }
                 Op::FillLayer { color, blend } => { unshiftable = true; clip_culled = true; group::fill_layer(out, &groups, &ctx, *color, *blend); }
                 Op::EndGroup => { unshiftable = true; clip_culled = true; group::end_group(out, &mut groups, &mut ctx); }
+                Op::PushClipRect(r) => { unshiftable = true; clip_culled = true; group::push_clip_rect(out, &mut groups, &mut clips, &mut ctx, *r); }
+                Op::PopClipRect => { unshiftable = true; clip_culled = true; group::pop_clip_rect(out, &mut groups, &mut clips, &mut ctx); }
                 Op::Fill { points, color, anti_alias } => {
                     let fill = premul(*color, ctx.opacity, srgb);
                     if fill[3] <= 0.0005 { break 'op; }
@@ -256,8 +259,9 @@ impl ShapeCtx {
             push_hidden_instance(out, origin);
         }
     }
+    while !clips.is_empty() { group::pop_clip_rect(out, &mut groups, &mut clips, &mut ctx); }
     group::close_all(out, &mut groups, &mut ctx);
-    ShapeEmitFlags { unquantized_tri: unquantized, unshiftable, clip_culled, needs_images }
+    ShapeEmitFlags { unquantized_tri: unquantized, unshiftable, clip_culled, needs_images, deferred_mask: false }
 }
 
 /// Emits a zero-extent placeholder slot keeping `clip: [0.0; 4]` so `Instance::pixel_bounds` stays

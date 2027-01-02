@@ -122,6 +122,8 @@ impl<S: 'static> WindowSpec<S> {
         wheel_curve(curve: crate::WheelCurve);
         /// Window points scrolled per mouse-wheel line/notch (`App::wheel_line`).
         wheel_line(points: f32);
+        /// Multiplier applied to precise trackpad/touchpad scroll deltas (`App::trackpad_scroll_multiplier`).
+        trackpad_scroll_multiplier(multiplier: f32);
         /// Whether phased trackpad gestures synthesize edge rubber-band and release coasting (`App::trackpad_momentum`).
         trackpad_momentum(on: bool);
         /// Maximum number of native `El::system_material` views this window may host at once
@@ -215,6 +217,8 @@ impl<S: 'static> WindowSpec<S> {
         /// let _ = spec;
         /// ```
         keep_awake(keep_awake: bool);
+        /// Keep drawing while this window is covered by other windows, like [`App::draw_while_covered`].
+        draw_while_covered(draw: bool);
         /// Deliver system keyboard shortcuts to this window while focused, like [`App::inhibit_shortcuts`].
         inhibit_shortcuts(inhibit: bool);
         /// Initial mobile system chrome preferences, like [`App::system_chrome`].

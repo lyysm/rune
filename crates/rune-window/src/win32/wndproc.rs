@@ -303,14 +303,14 @@ pub(crate) unsafe fn public_window_callback_inner(
             }
             WM_ENTERSIZEMOVE => {
                 let mut state = userdata.window_state_lock();
-                state.pending_drag = None;
+                state.cancel_client_drags();
                 state.set_window_flags_in_place(|f| f.insert(WindowFlags::MARKER_IN_SIZE_MOVE));
                 result = ProcResult::Value(0);
             }
             WM_EXITSIZEMOVE => {
                 let was_dragging = {
                     let mut state = userdata.window_state_lock();
-                    state.pending_drag = None;
+                    state.cancel_client_drags();
                     let d = mem::take(&mut state.dragging);
                     state.set_window_flags_in_place(|f| f.remove(WindowFlags::MARKER_IN_SIZE_MOVE));
                     d
@@ -324,7 +324,7 @@ pub(crate) unsafe fn public_window_callback_inner(
             WM_NCLBUTTONDOWN => {
                 let is_dragging = {
                     let mut state = userdata.window_state_lock();
-                    state.pending_drag = None;
+                    state.cancel_client_drags();
                     state.dragging
                 };
                 if is_dragging {
@@ -353,18 +353,11 @@ pub(crate) unsafe fn public_window_callback_inner(
                 result = ProcResult::Value(0);
             }
             WM_CANCELMODE => {
-                userdata.window_state_lock().pending_drag = None;
+                userdata.window_state_lock().cancel_client_drags();
                 result = ProcResult::DefWindowProc(wparam);
             }
             WM_DESTROY => {
-                {
-                    let mut state = userdata.window_state_lock();
-                    state.pending_drag = None;
-                    state.active_pointer_down = None;
-                    state.promoted_drag_pointer = None;
-                    state.active_rune_pointers.clear();
-                    state.forwarded_drag_pointers.clear();
-                }
+                userdata.window_state_lock().reset_pointer_drags();
                 MouseProperties::release_os_cursor_for_destroy(&userdata.window_state);
                 userdata.send_window_event(window_id, WindowEvent::Destroyed);
                 result = ProcResult::Value(0);
@@ -442,12 +435,7 @@ pub(crate) unsafe fn public_window_callback_inner(
                 );
                 {
                     let mut state = userdata.window_state_lock();
-                    if !state
-                        .window_flags()
-                        .contains(WindowFlags::MARKER_IN_SIZE_MOVE)
-                    {
-                        state.pending_drag = None;
-                    }
+                    state.cancel_client_drags_on_size(wparam as u32);
                     if !state.window_flags().contains(WindowFlags::MARKER_RETAIN_STATE_ON_SIZE) {
                         match wparam as u32 {
                             SIZE_MAXIMIZED => state.set_window_flags_in_place(|f| {
@@ -582,7 +570,7 @@ pub(crate) unsafe fn public_window_callback_inner(
                 let (changed, mut flags) = {
                     let mut state = userdata.window_state_lock();
                     if !is_active {
-                        state.pending_drag = None;
+                        state.cancel_client_drags();
                     }
                     (state.set_active(is_active), state.window_flags)
                 };
@@ -613,7 +601,7 @@ pub(crate) unsafe fn public_window_callback_inner(
                 userdata.hooks.clear_mouse_activate();
                 let changed = {
                     let mut state = userdata.window_state_lock();
-                    state.pending_drag = None;
+                    state.cancel_client_drags();
                     state.set_focused(false)
                 };
                 if changed {

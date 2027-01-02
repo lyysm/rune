@@ -108,6 +108,7 @@ impl RuntimeCore {
                 || (cold.cancel_pointer && self.has_pointer_activity())
                 || (cold.handoff_drag_out.is_some() && self.owns_active_app_drag())
                 || (cold.start_drag_out.is_some() && self.has_held_primary_drag())
+                || (cold.set_drag_image.is_some() && (self.pointer.drags_open > 0 || self.pointer.active_drag_bounds.is_some()))
                 || cold.drag_window
                 || cold.cursor_override.is_some_and(|c| c != self.pointer.cursor_override)
                 || cold.ime_area_override.is_some_and(|a| self.ime_area_override_changes(a))
@@ -219,6 +220,7 @@ impl RuntimeCore {
             self.kbd.pending_virtual_focus = None;
         }
         if std::mem::take(&mut tx.blur) {
+            self.note_shared_focus_blur();
             if self.kbd.focus.path().is_some() || self.kbd.modal_top().is_some() {
                 self.kbd.focus_request = Some(focus_machine::FocusRequest::Blur);
                 self.commit.dirty = true;
@@ -234,6 +236,7 @@ impl RuntimeCore {
             self.kbd.focus.step(focus_machine::FocusEvent::Settled);
         }
         if let Some((scope, key, ring, ask)) = tx.take_cold(|cold| &mut cold.focus_to) {
+            self.clear_shared_focus_blur();
             self.kbd.focus_request = Some(match ask {
                 crate::el::FocusAsk::NextIn | crate::el::FocusAsk::PreviousIn => {
                     focus_machine::FocusRequest::StepIn {
@@ -247,6 +250,7 @@ impl RuntimeCore {
             self.commit.dirty = true;
         } else if !had_explicit && matches!(return_op, Some(crate::el::MenuReturnFocusOp::Restore)) {
             if let Some(saved) = self.kbd.access_keys.take_saved_focus() {
+                self.clear_shared_focus_blur();
                 self.kbd.focus_request = Some(focus_machine::FocusRequest::Focus(None, saved, true, crate::el::FocusAsk::Return));
                 self.commit.dirty = true;
             } else if self.kbd.focus.path().is_some() {
@@ -290,6 +294,8 @@ impl RuntimeCore {
         if !touch_handle_ops.is_empty() {
             self.apply_touch_handle_ops(app, touch_handle_ops);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.capture_shared_popup_tx_requests(tx);
         self.shell_request = self.shell_request.max(tx.take_cold(|cold| &mut cold.shell));
         if let Some(next) = tx.take_cold(|cold| &mut cold.quit_consent) {
             self.quit_consent = Some(match self.quit_consent {
@@ -335,12 +341,17 @@ impl RuntimeCore {
         if !look_ups.is_empty() { self.queue_look_ups(look_ups); }
         let url_schemes = tx.take_cold(|cold| &mut cold.url_schemes);
         if !url_schemes.is_empty() { self.host.handle_url_scheme_requests(url_schemes); }
-        if tx.take_cold(|cold| &mut cold.register_remote_notifications) {
-            #[cfg(any(target_os = "ios", target_os = "macos"))]
-            if self.host.open_urls_natively {
-                crate::runtime::host_hooks::ios_register_remote_notifications();
+        #[cfg(any(target_os = "ios", target_os = "macos"))]
+        if let Some(req) = tx.take_cold(|cold| &mut cold.remote_notifications)
+            && self.host.open_urls_natively
+        {
+            match req {
+                crate::el::RemoteNotificationRequest::Register => crate::runtime::host_hooks::ios_register_remote_notifications(),
+                crate::el::RemoteNotificationRequest::Unregister => crate::runtime::host_hooks::ios_unregister_remote_notifications(),
             }
         }
+        #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+        let _ = tx.take_cold(|cold| &mut cold.remote_notifications);
         let shared_windows = tx.take_cold(|cold| &mut cold.shared_windows);
         if !shared_windows.is_empty() { self.host.pending_shared_windows.extend(shared_windows); }
         let in_window = tx.take_cold(|cold| &mut cold.in_window);
@@ -483,6 +494,7 @@ impl RuntimeCore {
         if let Some(on) = tx.take_cold(|cold| &mut cold.wheel_glide) { self.set_wheel_glide(on); }
         if let Some(curve) = tx.take_cold(|cold| &mut cold.wheel_curve) { self.set_wheel_curve(curve); }
         if let Some(on) = tx.take_cold(|cold| &mut cold.trackpad_momentum) { self.set_trackpad_momentum(on); }
+        if let Some(m) = tx.take_cold(|cold| &mut cold.trackpad_scroll_multiplier) { self.set_trackpad_scroll_multiplier(m); }
         if let Some(spec) = tx.take_cold(|cold| &mut cold.key_scroll) { self.set_key_scroll(spec); }
         if let Some(spec) = tx.take_cold(|cold| &mut cold.focus_reveal) { self.set_focus_reveal(spec); }
         #[cfg(any(feature = "devtools", all(debug_assertions, feature = "json"), any(test, feature = "test-helpers")))]
@@ -499,6 +511,14 @@ impl RuntimeCore {
             if let Some(item) = tx.take_cold(|cold| &mut cold.start_drag_out) {
                 self.start_drag_out_from_held_drag(item);
             }
+        }
+        if let Some(image) = tx.take_cold(|cold| &mut cold.set_drag_image)
+            && self.pointer.os_drag
+            && (self.pointer.drags_open > 0
+                || self.pointer.drag_out_request.is_some()
+                || self.pointer.active_drag_bounds.is_some())
+        {
+            self.pointer.drag_image_request = Some(image);
         }
         if tx.take_cold(|cold| &mut cold.recover_panic) { self.recover_panic_at(self.now_clock()); }
         for key in tx.take_cold(|cold| &mut cold.recover_panic_at) { self.recover_panic_boundary(&key); }
@@ -526,6 +546,7 @@ impl RuntimeCore {
         if let Some(limits) = tx.take_cold(|cold| &mut cold.window_size_limits) { self.host.window_size_limits = Some(limits); }
         if let Some(ratio) = tx.take_cold(|cold| &mut cold.window_aspect_ratio) { self.host.window_aspect_ratio = Some(ratio); }
         if let Some(keep_awake) = tx.take_cold(|cold| &mut cold.keep_awake) { self.host.keep_awake = keep_awake; self.host.window_keep_awake = Some(keep_awake); }
+        if let Some(draw) = tx.take_cold(|cold| &mut cold.draw_while_covered) { self.host.draw_while_covered = draw; self.host.window_draw_while_covered = Some(draw); }
         if let Some(inhibit) = tx.take_cold(|cold| &mut cold.inhibit_shortcuts) { self.host.inhibit_shortcuts = inhibit; self.host.window_inhibit_shortcuts = Some(inhibit); }
 
         if let Some(path) = tx.take_cold(|cold| &mut cold.represented_file) { self.host.represented_file.set(rune_el::runtime_pods::window::normalize_represented_file(path)); }
@@ -638,6 +659,8 @@ impl RuntimeCore {
         if let Some((x, y)) = crate::app_drag::is_globally_active().then(|| hooks::paint::app_drag_window_pointer(self)).flatten() {
             tx.cold_mut().app_drag_pointer = Some([x, y]);
         }
+        if crate::runtime::input::action::queue::in_static_replay() { tx.cold_mut().static_replay = true; }
+        if !self.host.resources.is_empty() { tx.cold_mut().resources = self.host.resources.clone(); }
         if self.tracing() { tx.cold_mut().trace = Some(crate::el::TraceCalls::default()); }
         tx
     }

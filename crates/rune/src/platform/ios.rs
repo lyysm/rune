@@ -22,6 +22,8 @@ mod accessibility;
 mod background_poll_tests;
 #[cfg(target_os = "ios")]
 mod browser;
+#[cfg(all(target_os = "ios", feature = "calendar"))]
+pub(crate) mod calendar;
 #[cfg(any(target_os = "ios", test))]
 pub(crate) mod chrome;
 #[cfg(test)]
@@ -128,6 +130,7 @@ pub use links::handle_open_url;
 #[cfg(target_os = "ios")]
 pub use remote_notification::{
     handle_remote_notification, handle_remote_notification_token, register_remote_notifications,
+    unregister_remote_notifications,
 };
 #[cfg(target_os = "ios")]
 pub use view::{set_display_features, view, view_app};
@@ -138,7 +141,9 @@ pub use view::{set_display_features, view, view_app};
 pub(crate) fn ensure_target_host_hooks() {
     crate::platform::target_hooks::register(crate::platform::target_hooks::TargetHostHooks {
         ios_register_remote_notifications: remote_notification::register_remote_notifications,
+        ios_unregister_remote_notifications: remote_notification::unregister_remote_notifications,
         ios_open_url: links::open_url,
         ios_open_in_app_browser: browser::open_in_app_browser,
+        ios_open_app_settings: links::open_app_settings,
     });
 }

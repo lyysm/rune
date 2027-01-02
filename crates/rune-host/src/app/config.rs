@@ -33,6 +33,13 @@ use crate::el::Tx;
     rune_el::runtime_pods::app::normalize_wheel_line(points)
 }
 
+/// Normalizes a precise trackpad/touchpad scroll multiplier: positive finite values are kept;
+/// zero, negative, NaN, and infinite values restore the default `1.0`.
+#[inline]
+#[doc(hidden)] pub fn normalize_trackpad_scroll_multiplier(multiplier: f32) -> f32 {
+    rune_el::runtime_pods::app::normalize_trackpad_scroll_multiplier(multiplier)
+}
+
 #[doc(hidden)] pub use crate::runtime::api::{OnFrameLanded, RuntimeConfig};
 // Compatibility re-exports kept for callers outside `runtime` during crate extraction.
 #[allow(unused_imports)]
@@ -319,6 +326,35 @@ impl<S: 'static> crate::App<S> {
         self
     }
 
+    /// Sets a multiplier applied to precise trackpad/touchpad scroll deltas for this app's windows
+    /// (including shared secondary windows), overlays, and popups connected via
+    /// [`Self::popup_host`] (default `1.0`).
+    ///
+    /// Positive finite values scale precise deltas before axis locking, `on_wheel`, pan, and
+    /// velocity tracking, so release coasting scales too. Zero, negative, or non-finite values
+    /// restore `1.0`. Overlays added with [`Self::overlay`] (before or after this call) inherit
+    /// this setting unless overridden with
+    /// [`OverlaySpec::trackpad_scroll_multiplier`](crate::OverlaySpec::trackpad_scroll_multiplier).
+    /// [`Tx::set_trackpad_scroll_multiplier`](crate::Tx::set_trackpad_scroll_multiplier) updates it
+    /// while running. Discrete mouse-wheel notches, page scrolls, touchscreen pans, and pinch zoom
+    /// (both native pinch gestures and Ctrl+wheel `on_magnify`) are unaffected.
+    ///
+    /// ```no_run
+    /// use rune::{App, AppSpec, el};
+    ///
+    /// App::new(AppSpec::new("Reader", (720.0, 540.0), || (), |_, _| el()))
+    ///     .trackpad_scroll_multiplier(2.0)
+    ///     .run();
+    /// ```
+    #[inline]
+    pub fn trackpad_scroll_multiplier(mut self, multiplier: f32) -> Self {
+        let multiplier = normalize_trackpad_scroll_multiplier(multiplier);
+        self.runtime.trackpad_scroll_multiplier = multiplier;
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+        inherit_overlays_trackpad_scroll_multiplier(&mut self.overlays, multiplier);
+        self
+    }
+
     /// Controls whether the swap chain synchronises presents to display scanout on desktop
     /// platforms (macOS, Windows, and Linux/BSD; default `true`). Ignored on iOS, Android, and
     /// the web.
@@ -436,6 +472,87 @@ impl<S: 'static> crate::App<S> {
         self.runtime.capture_panic_location = enabled;
         self
     }
+
+    /// Registers an app-scoped resource of type `T` accessible from views via
+    /// [`Cx::resource`](crate::Cx::resource) / [`Cx::try_resource`](crate::Cx::try_resource)
+    /// (read-only), from handlers, `poll`, and updates via
+    /// [`Tx::resource`](crate::Tx::resource), [`Tx::try_resource`](crate::Tx::try_resource),
+    /// [`Tx::resource_mut`](crate::Tx::resource_mut), and
+    /// [`Tx::try_resource_mut`](crate::Tx::try_resource_mut), and from custom compositors or
+    /// runtime inspection via [`Runtime::resource`](crate::Runtime::resource),
+    /// [`Runtime::try_resource`](crate::Runtime::try_resource),
+    /// [`Runtime::resource_mut`](crate::Runtime::resource_mut), and
+    /// [`Runtime::try_resource_mut`](crate::Runtime::try_resource_mut).
+    ///
+    /// Resources live on the UI thread (only `T: 'static` is required, so `!Send` and `!Sync`
+    /// handles such as rendering engines work directly) and each type lives in its own `RefCell`,
+    /// allowing simultaneous borrows of distinct types. Registering `T` again replaces the
+    /// previous value. Apps that register no resources pay zero allocation.
+    ///
+    /// The same resource store is shared with [`Self::shared_window`],
+    /// [`Tx::open_shared_window`](crate::Tx::open_shared_window), [`Self::overlay`],
+    /// [`Self::web_island`], and shared popups registered with `App::popup_host`. Independent
+    /// [`Self::window`] windows inherit parent resources they have not registered themselves,
+    /// regardless of whether `with_resource` is called before or after `window`.
+    ///
+    /// Resource mutations are non-reactive for `memo`; for immutable, memo-tracked subtree values,
+    /// use [`Cx::provide`](crate::Cx::provide).
+    pub fn with_resource<T: 'static>(mut self, value: T) -> Self {
+        self.runtime.resources.insert(value);
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+        inherit_overlays_resources(&mut self.overlays, &self.runtime.resources);
+        #[cfg(target_arch = "wasm32")]
+        inherit_web_overlays_resources(&mut self.web_overlays, &self.runtime.resources);
+        inherit_windows_resources(&mut self.windows, &self.runtime.resources);
+        self
+    }
+
+    /// Inherits any app-scoped resources from `parent` not already registered on this app,
+    /// propagating them to attached overlays and child windows.
+    #[doc(hidden)]
+    pub fn inherit_resources(&mut self, parent: &rune_el::runtime::cx::resources::Resources) {
+        if parent.is_empty() {
+            return;
+        }
+        self.runtime.resources.inherit_from(parent);
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+        inherit_overlays_resources(&mut self.overlays, &self.runtime.resources);
+        #[cfg(target_arch = "wasm32")]
+        inherit_web_overlays_resources(&mut self.web_overlays, &self.runtime.resources);
+        inherit_windows_resources(&mut self.windows, &self.runtime.resources);
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+#[inline(never)]
+fn inherit_overlays_resources(
+    overlays: &mut [Box<dyn crate::overlay::PendingOverlay>],
+    resources: &rune_el::runtime::cx::resources::Resources,
+) {
+    for overlay in overlays {
+        overlay.set_resources(resources.clone());
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+fn inherit_web_overlays_resources(
+    overlays: &mut [crate::platform::target_hooks::PendingWebOverlay],
+    resources: &rune_el::runtime::cx::resources::Resources,
+) {
+    for overlay in overlays {
+        overlay.set_resources(resources.clone());
+    }
+}
+
+#[inline(never)]
+fn inherit_windows_resources(
+    windows: &mut [crate::AnyWindowSpec],
+    resources: &rune_el::runtime::cx::resources::Resources,
+) {
+    for window in windows {
+        window.inherit_resources(resources);
+    }
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
@@ -490,6 +607,17 @@ fn inherit_overlays_wheel_line(
     }
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+#[inline(never)]
+fn inherit_overlays_trackpad_scroll_multiplier(
+    overlays: &mut [Box<dyn crate::overlay::PendingOverlay>],
+    multiplier: f32,
+) {
+    for overlay in overlays {
+        overlay.inherit_trackpad_scroll_multiplier(multiplier);
+    }
+}
+
 
 #[inline(never)]
 fn set_present_mode_fields(
@@ -538,7 +666,20 @@ pub trait SharedPopupHost: 'static {
                 mutated: Self::sync_shared_for(state, host, req.parent_commit_gen, tx),
                 ..Default::default()
             },
-            SharedPopupOp::ForwardInput(_) | SharedPopupOp::BlurAll => SharedPopupOutcome::default(),
+            SharedPopupOp::ForwardInput(_)
+            | SharedPopupOp::BlurAll
+            | SharedPopupOp::ParentClosed => SharedPopupOutcome::default(),
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)]
+    fn shared_popup_op_with<S: 'static>(
+        _state: &mut S,
+        _host: &dyn Fn(&mut S) -> &mut Self,
+        _op: crate::runtime::api::shared_popup::SharedPopupOp,
+        _tx: &mut Tx,
+    ) -> crate::runtime::api::shared_popup::SharedPopupOutcome {
+        Default::default()
     }
 }

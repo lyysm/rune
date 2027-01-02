@@ -4,9 +4,10 @@
 
 #![forbid(unsafe_code)]
 
-use std::time::Duration;
-
 use crate::time::Instant;
+use crate::window::host::stall_present::{
+    StallHandoff, floor_to_refresh_grid, round_to_refresh_grid,
+};
 #[cfg(target_os = "macos")]
 use super::*;
 
@@ -23,7 +24,7 @@ pub(crate) struct StallPrestepGate {
     pub frame_moving: bool,
     pub native_blocking: bool,
     pub virtual_clock: bool,
-    pub has_compositor: bool,
+    pub compositor_active: bool,
     pub live_visible: bool,
     pub surface_matches: bool,
     pub pose_only: bool,
@@ -42,7 +43,7 @@ impl StallPrestepGate {
             && !self.frame_moving
             && !self.native_blocking
             && !self.virtual_clock
-            && !self.has_compositor
+            && !self.compositor_active
             && self.live_visible
             && self.surface_matches
             && !self.pose_only
@@ -53,19 +54,30 @@ impl StallPrestepGate {
 /// Computes the post-stall motion sample instant after a `stall_present` worker drew during a
 /// slow pre-acquire runtime step.
 ///
-/// Because `revoke_stall_present_for_draw` joins any in-flight worker turn before `after` is
-/// captured, every worker frame in the revoked epoch started at `<= after` and sampled at
-/// `<= after + worker_lead`. Taking `max(next_tick, after + worker_lead)` keeps the first
-/// main-thread frame back monotonic with what the worker already put on screen.
+/// Rounds `next_tick` onto the worker's `anchor + n * period` refresh grid (because
+/// `DisplayLink::tick_after` returns `after + period` rather than a vsync-aligned instant while
+/// the main-run-loop display link was paused by the stall), and clamps at or above the worker's
+/// last presented sample so the first main-thread frame back neither lands mid-refresh nor snaps
+/// backward. When `next_tick` or `last_sample_at` is absent, falls back to `after + lead` floored
+/// onto the same grid (matching the worker's own upper bound after `revoke_stall_present_for_draw`
+/// joins any in-flight turn).
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 #[inline]
 pub(crate) fn stall_resample_target(
     stepped_to: Instant,
     after: Instant,
     next_tick: Option<Instant>,
-    worker_lead: Duration,
+    handoff: StallHandoff,
 ) -> Option<Instant> {
-    let target = next_tick.unwrap_or(after).max(after + worker_lead);
+    let raw_lead = after.checked_add(handoff.lead).unwrap_or(after);
+    let candidate = match next_tick {
+        Some(tick) => round_to_refresh_grid(handoff.anchor, handoff.period, tick),
+        None => floor_to_refresh_grid(handoff.anchor, handoff.period, raw_lead),
+    };
+    let min_sample = handoff
+        .last_sample_at
+        .unwrap_or_else(|| floor_to_refresh_grid(handoff.anchor, handoff.period, raw_lead));
+    let target = candidate.max(min_sample);
     (target > stepped_to).then_some(target)
 }
 
@@ -75,11 +87,11 @@ pub(crate) fn stall_resample_target(
 #[inline]
 pub(crate) const fn drain_keeps_stall_present(
     poll_only: bool,
-    has_compositor: bool,
+    compositor_active: bool,
     has_pending_captures: bool,
     has_pending_after_presented: bool,
 ) -> bool {
-    poll_only && !has_compositor && !has_pending_captures && !has_pending_after_presented
+    poll_only && !compositor_active && !has_pending_captures && !has_pending_after_presented
 }
 
 #[cfg(target_os = "macos")]
@@ -107,7 +119,9 @@ impl WindowFrame<'_> {
             frame_moving,
             native_blocking,
             virtual_clock: self.host.virtual_clock_enabled(),
-            has_compositor: self.host.app.has_compositor(),
+            compositor_active: crate::window::host::stall_present::compositor_blocks_stall_present(
+                self.host.app.as_ref(),
+            ),
             live_visible: self.host.app.rt().live_visible(),
             surface_matches: self.quiet_surface_matches_window(l),
             pose_only: self.state.frame_decision == crate::window::surface::FrameDecision::PoseOnly,
@@ -159,7 +173,7 @@ impl WindowFrame<'_> {
     /// current display target (without re-running `poll()`, handlers, or `view()`) so the first
     /// main-thread frame back does not snap backward to the pre-stall pose.
     pub(super) fn finish_stall_guarded_step(&mut self, info: &mut StepInfo) {
-        let Some(worker_lead) = self.host.revoke_stall_present_for_draw() else {
+        let Some(handoff) = self.host.revoke_stall_present_for_draw() else {
             return;
         };
         if self.state.hidden
@@ -176,7 +190,7 @@ impl WindowFrame<'_> {
             .and_then(|l| l.native.pacing.as_ref())
             .map(|p| p.tick_after(after));
         let Some(resample_at) =
-            stall_resample_target(self.host.clock.last(), after, next_tick, worker_lead)
+            stall_resample_target(self.host.clock.last(), after, next_tick, handoff)
         else {
             return;
         };
@@ -201,6 +215,7 @@ impl WindowFrame<'_> {
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, mpsc};
+    use std::time::Duration;
 
     use super::*;
     use crate::window::host::stall_present::{StallLeaseCore, TurnOutcome, WorkerWake};
@@ -225,7 +240,7 @@ mod tests {
         assert!(!StallPrestepGate { frame_moving: true, ..eligible_gate() }.eligible());
         assert!(!StallPrestepGate { native_blocking: true, ..eligible_gate() }.eligible());
         assert!(!StallPrestepGate { virtual_clock: true, ..eligible_gate() }.eligible());
-        assert!(!StallPrestepGate { has_compositor: true, ..eligible_gate() }.eligible());
+        assert!(!StallPrestepGate { compositor_active: true, ..eligible_gate() }.eligible());
         assert!(!StallPrestepGate { live_visible: false, ..eligible_gate() }.eligible());
         assert!(!StallPrestepGate { surface_matches: false, ..eligible_gate() }.eligible());
         assert!(!StallPrestepGate { pose_only: true, ..eligible_gate() }.eligible());
@@ -233,38 +248,199 @@ mod tests {
     }
 
     #[test]
-    fn resample_target_stays_monotonic_past_worker_lead_and_next_tick() {
-        let base = crate::time::now();
-        let stepped_to = base + Duration::from_millis(33);
-        let after = base + Duration::from_millis(167);
+    fn resample_target_aligns_to_refresh_grid_and_stays_monotonic() {
+        let anchor = crate::time::now();
+        let period = Duration::from_millis(16);
         let lead = Duration::from_millis(14);
+        let stepped_to = anchor + period;
+        let handoff = |last_sample_at| StallHandoff {
+            anchor,
+            period,
+            lead,
+            last_sample_at,
+        };
 
-        // Next vsync is sooner than `after + lead`: clamp to `after + lead` so we never snap
-        // behind a worker frame that started just before `after`.
+        // `tick_after` just past a grid slot (162 ms = 10 * 16 + 2) rounds down onto the grid.
+        let after_early = anchor + Duration::from_millis(146);
         assert_eq!(
-            stall_resample_target(stepped_to, after, Some(base + Duration::from_millis(168)), lead),
+            stall_resample_target(
+                stepped_to,
+                after_early,
+                Some(after_early + period),
+                handoff(Some(anchor + 9 * period)),
+            ),
+            Some(anchor + 10 * period),
+        );
+
+        // `tick_after` past the midpoint (170 ms = 10 * 16 + 10) rounds up to the next grid slot.
+        let after_late = anchor + Duration::from_millis(154);
+        assert_eq!(
+            stall_resample_target(
+                stepped_to,
+                after_late,
+                Some(after_late + period),
+                handoff(Some(anchor + 10 * period)),
+            ),
+            Some(anchor + 11 * period),
+        );
+
+        // Never step behind the worker's last presented sample even if `next_tick` rounds lower.
+        assert_eq!(
+            stall_resample_target(
+                stepped_to,
+                after_early,
+                Some(after_early + period),
+                handoff(Some(anchor + 11 * period)),
+            ),
+            Some(anchor + 11 * period),
+        );
+
+        // Without a recorded presented sample, clamp to `floor(after + lead)` on the grid.
+        let after = anchor + Duration::from_millis(165);
+        assert_eq!(
+            stall_resample_target(
+                stepped_to,
+                after,
+                Some(anchor + Duration::from_millis(166)),
+                handoff(None),
+            ),
+            Some(anchor + 11 * period),
+        );
+
+        // Unpaced (`next_tick == None`): falls back to `floor(after + lead)` clamped by last sample.
+        assert_eq!(
+            stall_resample_target(stepped_to, after, None, handoff(Some(anchor + 10 * period))),
+            Some(anchor + 11 * period),
+        );
+        assert_eq!(
+            stall_resample_target(stepped_to, after, None, handoff(Some(anchor + 12 * period))),
+            Some(anchor + 12 * period),
+        );
+
+        // Zero period fallback preserves raw `next_tick` / `after + lead` monotonicity.
+        let ungridded = StallHandoff {
+            anchor,
+            period: Duration::ZERO,
+            lead,
+            last_sample_at: None,
+        };
+        assert_eq!(
+            stall_resample_target(stepped_to, after, Some(after + Duration::from_millis(1)), ungridded),
             Some(after + lead),
         );
-        // Next vsync is further ahead than `after + lead`: follow the display-link target.
-        let next = base + Duration::from_millis(184);
         assert_eq!(
-            stall_resample_target(stepped_to, after, Some(next), lead),
-            Some(next),
+            stall_resample_target(stepped_to, after, Some(after + Duration::from_millis(20)), ungridded),
+            Some(after + Duration::from_millis(20)),
         );
-        // Unpaced: uses `after + lead`.
+
+        // Already stepped onto (or past) the snapped grid slot: keep the existing target.
         assert_eq!(
-            stall_resample_target(stepped_to, after, None, lead),
-            Some(after + lead),
-        );
-        // Already stepped at or past the candidate target: no resample needed.
-        assert_eq!(
-            stall_resample_target(after + lead, after, None, lead),
+            stall_resample_target(
+                anchor + 10 * period,
+                after_early,
+                Some(after_early + period),
+                handoff(Some(anchor + 9 * period)),
+            ),
             None,
         );
         assert_eq!(
-            stall_resample_target(after + lead + Duration::from_millis(5), after, None, lead),
+            stall_resample_target(
+                anchor + 12 * period,
+                after_early,
+                Some(after_early + period),
+                handoff(Some(anchor + 10 * period)),
+            ),
             None,
         );
+    }
+
+    #[test]
+    fn idle_compositor_does_not_block_stall_present() {
+        use crate::compose::{Compositor, Frame};
+        use crate::window::host::WindowApp;
+        use crate::window::host::app::TypedWindowApp;
+        use crate::window::host::stall_present::{StallGate, compositor_blocks_stall_present};
+        use crate::{App, AppSpec};
+
+        struct ToggleComp {
+            draws_own: Arc<AtomicBool>,
+            animating: Arc<AtomicBool>,
+        }
+
+        impl Compositor<()> for ToggleComp {
+            fn draws_own(&self) -> bool {
+                self.draws_own.load(Ordering::Relaxed)
+            }
+
+            fn animating(&self) -> bool {
+                self.animating.load(Ordering::Relaxed)
+            }
+
+            fn render(&mut self, f: &mut Frame<'_, ()>) {
+                f.draw_ui();
+            }
+        }
+
+        let plain = TypedWindowApp::from_app(
+            App::new(AppSpec::new("Plain", (64.0, 64.0), || (), |_, _| crate::el::el())),
+            Arc::new(|| {}),
+        );
+        assert!(!compositor_blocks_stall_present(&plain));
+
+        let draws_own = Arc::new(AtomicBool::new(false));
+        let animating = Arc::new(AtomicBool::new(false));
+        let mut app = TypedWindowApp::from_app(
+            App::new(AppSpec::new("Comp", (64.0, 64.0), || (), |_, _| crate::el::el()))
+                .compositor(ToggleComp {
+                    draws_own: Arc::clone(&draws_own),
+                    animating: Arc::clone(&animating),
+                }),
+            Arc::new(|| {}),
+        );
+        assert!(app.has_compositor());
+        assert!(!compositor_blocks_stall_present(&app));
+        assert!(
+            StallGate {
+                enabled: true,
+                shown: true,
+                uncovered: true,
+                surface_ok: true,
+                compositor_active: compositor_blocks_stall_present(&app),
+                ..StallGate::default()
+            }
+            .eligible()
+        );
+        assert!(
+            StallPrestepGate {
+                compositor_active: compositor_blocks_stall_present(&app),
+                ..eligible_gate()
+            }
+            .eligible()
+        );
+        assert!(drain_keeps_stall_present(
+            true,
+            compositor_blocks_stall_present(&app),
+            false,
+            false,
+        ));
+
+        draws_own.store(true, Ordering::Relaxed);
+        assert!(compositor_blocks_stall_present(&app));
+        draws_own.store(false, Ordering::Relaxed);
+
+        app.rt_mut().paint.has_compositor_markers = true;
+        assert!(compositor_blocks_stall_present(&app));
+        app.rt_mut().paint.has_compositor_markers = false;
+
+        animating.store(true, Ordering::Relaxed);
+        assert!(compositor_blocks_stall_present(&app));
+        animating.store(false, Ordering::Relaxed);
+
+        app.rt_mut().frame.request_compositor_redraw();
+        assert!(compositor_blocks_stall_present(&app));
+        assert!(app.rt_mut().frame.take_compositor_redraw());
+
+        assert!(!compositor_blocks_stall_present(&app));
     }
 
     #[test]

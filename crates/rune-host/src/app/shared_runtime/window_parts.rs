@@ -68,6 +68,7 @@ fn build_shared_window_core(p: SharedWindowCoreParams<'_>) -> RuntimeCore {
     core.set_wheel_glide(p.wheel_glide.unwrap_or(p.defaults.wheel_glide));
     core.set_wheel_curve(p.defaults.wheel_curve);
     core.set_wheel_line(p.defaults.wheel_line);
+    core.set_trackpad_scroll_multiplier(p.defaults.trackpad_scroll_multiplier);
     if let Some(on) = p.defaults.trackpad_momentum {
         core.set_trackpad_momentum(on);
     }
@@ -80,6 +81,7 @@ fn build_shared_window_core(p: SharedWindowCoreParams<'_>) -> RuntimeCore {
     if let Some(km) = p.defaults.keymap.clone() {
         core.set_keymap(km);
     }
+    core.set_resources(p.defaults.resources.clone());
     core.set_tab_visits_controls(p.tab_visits_controls.unwrap_or(p.defaults.tab_visits_controls));
     core.set_max_native_materials(p.defaults.max_native_materials);
     core.set_blur_policy(p.blur_policy.unwrap_or(p.defaults.blur_policy));
@@ -144,6 +146,11 @@ fn build_shared_window_core(p: SharedWindowCoreParams<'_>) -> RuntimeCore {
     hooks.on_clock_change = spec.on_clock_change;
     core.host.has_on_clock_change = spec.on_clock_change.is_some();
     hooks.on_popup_menu = spec.on_popup_menu;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(sync) = spec.shared_popup_sync.clone() {
+        core.enable_shared_popup_focus();
+        hooks.shared_popup_sync = Some(sync);
+    }
     hooks.on_field_menu = spec.on_field_menu;
     hooks.on_file_drag = spec.on_file_drag.as_ref().map(|f| {
         let f = std::sync::Arc::clone(f);

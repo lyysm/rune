@@ -17,11 +17,11 @@ use crate::el::visuals::slot::{
     COLD_POOL_GAUGE, ColdRcPool, clear_cold_rc_pool, park_cold_rc, pop_cold_rc, trim_cold_rc_pool,
 };
 use crate::el::{
-    A11yActionFn, A11yTextActionFn, AnimCompleteFn, AnyPressFn, AtBottomFn, BackGestureFn, Cursor, DragEndFn, DragFn,
+    A11yActionFn, A11yTextActionFn, AnimCompleteFn, AnyPressFn, AtBottomFn, BackGestureFn, Cursor, DragActionFn, DragEndFn, DragFn,
     DragOutFn, DropSpec, InputKeyFn, LanguagesFn, LayoutTxFn, MagicTapFn, ModalSpec, PasteFn,
     PointerFn, PointerMotionFn, PressFn, ScrollOffsetFn, ScrollOffsetTxFn, ScrollSnapFn,
     SelectionChangeFn,
-    SelectionCopy, SelectionMenuBuildFn, SelectionMenuPickFn, SystemContextMenuActionFn,
+    SelectionCopy, SelectionDragImageFn, SelectionMenuBuildFn, SelectionMenuPickFn, SystemContextMenuActionFn,
     SystemContextMenuBuildFn, VirtualDocumentCopy,
     VisibleRowsDetailFn, VisibleRowsFn, WindowFocusFn,
 };
@@ -279,7 +279,7 @@ impl DerefMut for HandlersMid {
     /// `El::control_click_presses`: on macOS, keep Ctrl + primary click a primary press.
     pub control_click_presses: bool,
     pub on_drag_start: Option<PressFn>,
-    pub on_drag_end: Option<DragEndFn>,
+    pub on_drag_action: Option<DragActionFn>, pub on_drag_end: Option<DragEndFn>,
     pub drop: Option<Box<DropSpec>>,
     pub app_drag: Option<Box<crate::app_drag::AppDragSourceSpec>>,
     pub app_drop: Option<Box<crate::app_drag::AppDropSpec>>,
@@ -316,7 +316,7 @@ impl DerefMut for HandlersMid {
     pub on_scroll_offset: Option<ScrollOffsetFn>,
     pub on_scroll_offset_tx: Option<ScrollOffsetTxFn>, pub on_scroll_end: Option<ScrollOffsetFn>, pub on_scroll_end_tx: Option<ScrollOffsetTxFn>,
     pub selection_copy: Option<SelectionCopy>,
-    pub selection_copy_html: Option<SelectionCopy>,
+    pub selection_copy_html: Option<SelectionCopy>, pub selection_drag_image: Option<SelectionDragImageFn>,
     pub virtual_document_copy: Option<VirtualDocumentCopy>,
     pub on_selection_change: Option<SelectionChangeFn>,
     /// `El::local_only`: `Some(true)` keeps handlers and edits on this element (and descendants
@@ -753,7 +753,7 @@ impl Empty for HandlersRare {
         keymap: None,
         control_click_presses: false,
         on_drag_start: None,
-        on_drag_end: None,
+        on_drag_action: None, on_drag_end: None,
         drop: None,
         app_drag: None,
         app_drop: None,
@@ -777,7 +777,7 @@ impl Empty for HandlersRare {
         on_scroll_offset: None,
         on_scroll_offset_tx: None, on_scroll_end: None, on_scroll_end_tx: None,
         selection_copy: None,
-        selection_copy_html: None,
+        selection_copy_html: None, selection_drag_image: None,
         virtual_document_copy: None,
         on_selection_change: None,
         local_only: None,

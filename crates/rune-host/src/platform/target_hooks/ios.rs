@@ -394,7 +394,12 @@ impl<S: 'static> IosAppState for TypedIosAppState<S> {
     }
 
     fn begin_drag_out_at_window(&mut self, x: f32, y: f32) -> Option<DragOutStart> {
-        self.rt.as_deref_mut()?.begin_drag_out_at_window(x, y)
+        let rt = self.rt.as_deref_mut()?;
+        let mut start = rt.begin_drag_out_at_window(x, y)?;
+        let core = rt.core_mut();
+        let scale = core.env.scale;
+        crate::render::offscreen::resolve_drag_item_image(&mut start.item, core, start.bounds, scale, None);
+        Some(start)
     }
 
     fn key_up(&mut self, ev: KeyEvent) {
@@ -480,6 +485,7 @@ impl<S: 'static> IosAppState for TypedIosAppState<S> {
     #[doc(hidden)] pub wide_color_blend: WideColorBlend,
     #[doc(hidden)] pub wide_color_depth: WideColorDepth,
     #[doc(hidden)] pub frame_latency: Option<u32>,
+    #[doc(hidden)] pub gpu: Option<crate::render::Gpu>,
     #[doc(hidden)] pub prewarm_effects: crate::PrewarmEffects,
     #[doc(hidden)] pub prewarm_shaders: Vec<crate::ShaderSpec>,
     #[doc(hidden)] pub observability: WindowObservability,
@@ -517,6 +523,7 @@ impl PreparedIosApp {
             app.wide_color_depth,
             app.frame_latency,
         );
+        let gpu = app.gpu.take();
         let prewarm_effects = app.prewarm_effects;
         let prewarm_shaders = std::mem::take(&mut app.prewarm_shaders);
         let compositor = app.compositor.take();
@@ -552,6 +559,7 @@ impl PreparedIosApp {
             wide_color_blend,
             wide_color_depth,
             frame_latency,
+            gpu,
             prewarm_effects,
             prewarm_shaders,
             observability,

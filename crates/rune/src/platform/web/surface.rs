@@ -251,7 +251,10 @@ impl Running {
         });
         let raw_css_rect = window.html_canvas().map(|c| {
             let r = c.get_bounding_client_rect();
-            (r.width() as f32, r.height() as f32)
+            web_math::viewport_keyboard::resolve_canvas_layout_css_size(
+                (c.client_width(), c.client_height()),
+                (r.width(), r.height()),
+            )
         });
         let (reported_size, css_rect) = match doc_band {
             Some((_, band)) => match raw_css_rect {

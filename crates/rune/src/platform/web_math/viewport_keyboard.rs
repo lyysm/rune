@@ -577,6 +577,19 @@ pub(crate) fn pinched_surface_scale_capped(
     base
 }
 
+/// Resolves a canvas's untransformed CSS layout size from `clientWidth`/`clientHeight` and
+/// `getBoundingClientRect()` `(width, height)`. Keeps `bounding`'s sub-pixel precision when it
+/// agrees with the rounded `client` box (within `0.5` CSS px), and falls back to `client` when a
+/// CSS `transform` (such as `scale(...)`) or border shifts `bounding` away from layout size.
+#[inline]
+pub(crate) fn resolve_canvas_layout_css_size(client: (i32, i32), bounding: (f64, f64)) -> (f32, f32) {
+    let axis = |client_px: i32, rect_css: f64| {
+        let c = f64::from(client_px.max(0));
+        if rect_css.is_finite() && rect_css >= 0.0 && (rect_css - c).abs() <= 0.5 { rect_css as f32 } else { c as f32 }
+    };
+    (axis(client.0, bounding.0), axis(client.1, bounding.1))
+}
+
 /// Resolves the physical canvas dimensions, logical viewport, and effective scale for a web
 /// surface resize (or `None` when the canvas is zero-sized / suspended).
 pub(crate) fn resolve_web_surface_geometry(
